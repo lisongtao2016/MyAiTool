@@ -1,0 +1,76 @@
+# GSCY 同声传译配置（相对路径均相对于项目根目录）
+# 修改设备名后可用 `python -m gscy devices` 查看可选设备。
+
+[general]
+sample_rate = 16000
+log_dir = "logs"
+
+[audio]
+# 中文说话人的输入设备名称子串；留空表示系统默认输入设备
+# 若用同一个麦克风，两路都留空即可
+zh_input = ""
+# 日语说话人的输入设备名称子串；留空表示系统默认输入设备
+ja_input = ""
+# 播报输出设备名称子串；留空表示系统默认输出设备
+output = ""
+
+[vad]
+model = "models/vad/silero_vad.onnx"
+threshold = 0.5
+min_silence_duration = 0.55
+min_speech_duration = 0.25
+max_speech_duration = 12.0
+window_size = 512
+num_threads = 1
+
+[capswriter]
+url = "ws://127.0.0.1:6016"
+autostart = true
+server_dir = "vendor/CapsWriter-Offline"
+start_timeout = 120.0
+stop_on_exit = false
+seg_duration = 6.0
+seg_overlap = 1.0
+language = "zh"
+
+[sensevoice]
+model_dir = "models/asr/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
+language = "ja"
+num_threads = 4
+use_itn = true
+
+[mt]
+engine = "ollama"
+
+[mt.ollama]
+host = "http://127.0.0.1:11434"
+model = "gemma4:12b"
+think = false
+temperature = 0.2
+num_predict = 256
+num_ctx = 2048
+timeout = 120.0
+keep_alive = "30m"
+
+[mt.openai]
+base_url = "https://api.openai.com/v1"
+api_key = ""
+model = "gpt-4o-mini"
+temperature = 0.2
+timeout = 30.0
+
+[tts]
+# engine = "kokoro" 时：中文用 Kokoro，日语用 Supertonic 3；"none" 表示不合成语音
+engine = "kokoro"
+# 中文 TTS（Kokoro multi-lang v1.1，仅支持中/英）
+zh_model_dir = "models/tts/kokoro-int8-multi-lang-v1_1"
+zh_voice = 47
+# 日语 TTS（Supertonic 3，支持 31 种语言；Kokoro 不支持日语）
+ja_model_dir = "models/tts/sherpa-onnx-supertonic-3-tts-int8-2026-05-11"
+# Supertonic 说话人 ID，0~9 可选
+ja_voice = 0
+# Supertonic 去噪步数（越大越慢、音质略好）
+ja_num_steps = 8
+speed = 1.0
+num_threads = 2
+playback = true

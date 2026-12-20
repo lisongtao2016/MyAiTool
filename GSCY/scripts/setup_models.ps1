@@ -1,0 +1,106 @@
+<#
+.SYNOPSIS
+    整理 download_models.ps1 解压出来的目录：
+      vendor/.caps-zip          -> vendor/CapsWriter-Offline
+      vendor/.capswriter-model  -> vendor/CapsWriter-Offline/models/SenseVoice-Small
+    并修正 CapsWriter 的 config_server.py（model_type = 'sensevoice'）。
+.EXAMPLE
+    pwsh -File scripts\setup_models.ps1
+#>
+param([switch]$KeepArchives)
+
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $PSScriptRoot
+$Vendor = Join-Path $Root 'vendor'
+$ServerDir = Join-Path $Vendor 'CapsWriter-Offline'
+
+function Move-Children {
+    param([string]$From, [string]$To)
+    if (-not (Test-Path -LiteralPath $From)) { return }
+    New-Item -ItemType Directory -Force -Path $To | Out-Null
+    Get-ChildItem -LiteralPath $From -Force | ForEach-Object {
+        $target = Join-Path $To $_.Name
+        if ($_.PSIsContainer -and (Test-Path -LiteralPath $target -PathType Container)) {
+            # 目标已有同名目录：递归合并
+            Move-Children -From $_.FullName -To $target
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force
+        } else {
+            Move-Item -LiteralPath $_.FullName -Destination $target -Force
+        }
+    }
+}
+
+# ---- CapsWriter 程序目录 ----
+$capsZip = Join-Path $Vendor '.caps-zip'
+if (Test-Path -LiteralPath $capsZip) {
+    # 发行版 zip 可能套了一层或两层 CapsWriter-Offline 目录：
+    # 找到含 config_server.py 的那层，逐级展开到顶层
+    while (-not (Test-Path -LiteralPath (Join-Path $capsZip 'config_server.py'))) {
+        $inner = Get-ChildItem -LiteralPath $capsZip -Directory -Force |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'config_server.py') } |
+            Select-Object -First 1
+        if (-not $inner) { break }
+        Move-Children -From $inner.FullName -To $capsZip
+        Remove-Item -LiteralPath $inner.FullName -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $ServerDir | Out-Null
+    Move-Children -From $capsZip -To $ServerDir
+    Remove-Item -LiteralPath $capsZip -Recurse -Force
+    Write-Host "[整理] CapsWriter 程序 -> $ServerDir" -ForegroundColor Cyan
+}
+
+# ---- 兜底：若 ServerDir 下还嵌套一层 CapsWriter-Offline（旧脚本解压结果） ----
+$nested = Join-Path $ServerDir 'CapsWriter-Offline'
+if ((Test-Path -LiteralPath $nested) -and (Test-Path -LiteralPath (Join-Path $nested 'config_server.py'))) {
+    Get-ChildItem -LiteralPath $nested -Force | ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination (Join-Path $ServerDir $_.Name) -Force }
+    Remove-Item -LiteralPath $nested -Recurse -Force
+    Write-Host "[整理] 展开嵌套的 CapsWriter-Offline 目录" -ForegroundColor Cyan
+}
+
+# ---- SenseVoice 模型（CapsWriter 端） ----
+$capsModel = Join-Path $Vendor '.capswriter-model'
+if (Test-Path -LiteralPath $capsModel) {
+    $entries = @(Get-ChildItem -LiteralPath $capsModel -Force)
+    if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) {
+        Move-Children -From $entries[0].FullName -To $capsModel
+        Remove-Item -LiteralPath $entries[0].FullName -Recurse -Force
+    }
+    $target = Join-Path $ServerDir 'models\SenseVoice-Small'
+    Move-Children -From $capsModel -To $target
+    Remove-Item -LiteralPath $capsModel -Recurse -Force
+    Write-Host "[整理] CapsWriter 模型 -> $target" -ForegroundColor Cyan
+}
+
+# ---- 修正 config_server.py 的 model_type ----
+$cfgFile = Join-Path $ServerDir 'config_server.py'
+if (Test-Path -LiteralPath $cfgFile) {
+    $text = Get-Content -LiteralPath $cfgFile -Raw -Encoding utf8
+    $new = [regex]::Replace($text, "(?m)^(\s*model_type\s*=\s*)['""][^'""]+['""]", "`$1'sensevoice'", 1)
+    if ($new -ne $text) {
+        Set-Content -LiteralPath $cfgFile -Value $new -Encoding utf8 -NoNewline
+        Write-Host '[整理] config_server.py: model_type = sensevoice' -ForegroundColor Cyan
+    }
+} else {
+    Write-Host "[警告] 未找到 $cfgFile" -ForegroundColor Yellow
+}
+
+# ---- 清理误下载的粤语版 SenseVoice（2025-09-09） ----
+$yueDir = Join-Path $Root 'models\asr\sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09'
+if (Test-Path -LiteralPath $yueDir) {
+    Remove-Item -LiteralPath $yueDir -Recurse -Force
+    Write-Host '[清理] 粤语微调版 SenseVoice（2025-09-09）' -ForegroundColor DarkGray
+}
+$yueArchive = Join-Path $Root 'models\asr\sense-voice-int8.tar.bz2'
+if (Test-Path -LiteralPath $yueArchive) {
+    Remove-Item -LiteralPath $yueArchive -Force
+    Write-Host '[清理] sense-voice-int8.tar.bz2' -ForegroundColor DarkGray
+}
+
+if (-not $KeepArchives) {
+    Get-ChildItem -LiteralPath (Join-Path $Root 'models') -Recurse -File -Include *.tar.bz2 -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Write-Host "[清理] $($_.Name)" -ForegroundColor DarkGray }
+    Get-ChildItem -LiteralPath $Vendor -File -Include *.zip -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force; Write-Host "[清理] $($_.Name)" -ForegroundColor DarkGray }
+}
+
+Write-Host '目录整理完成。' -ForegroundColor Green
