@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import queue
+import threading
+import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
+from gscy import pipeline as pipeline_mod
 from gscy.config import AppConfig
 from gscy.pipeline import DIR_JA, DIR_ZH, Event, Interpreter
 
@@ -136,6 +141,52 @@ class PipelineTest(unittest.TestCase):
 
         interp._process_segment(DIR_ZH, np.zeros(1600, dtype=np.float32))
         self.assertEqual([e.kind for e in events], ["asr", "mt"])
+
+    def test_shared_input_dispatches_to_both_directions(self) -> None:
+        """同一输入设备供两路使用时，每个音频块都应送进两个方向的 VAD。"""
+
+        class FakeSegmenter:
+            def __init__(self, *_args, **_kwargs) -> None:
+                pass
+
+            def accept(self, block):
+                return [block]
+
+            def reset(self) -> None:
+                pass
+
+            def flush(self):
+                return []
+
+        class FakeInput:
+            def __init__(self, blocks: list[np.ndarray]) -> None:
+                self.queue: queue.Queue[np.ndarray] = queue.Queue()
+                for b in blocks:
+                    self.queue.put(b)
+
+        interp, _events = self._make()
+        interp._stop.clear()
+        blocks = [np.ones(160, dtype=np.float32), np.full(160, 2.0, dtype=np.float32)]
+        fake = FakeInput(blocks)
+        with mock.patch.object(pipeline_mod, "VadSegmenter", FakeSegmenter):
+            t = threading.Thread(
+                target=interp._capture_loop,
+                args=([(DIR_ZH, "m.onnx"), (DIR_JA, "m.onnx")], fake),  # type: ignore[arg-type]
+            )
+            t.start()
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if interp._segment_queues[DIR_ZH].qsize() >= 2 and interp._segment_queues[DIR_JA].qsize() >= 2:
+                    break
+                time.sleep(0.01)
+            interp._stop.set()
+            t.join(timeout=2.0)
+        for direction in (DIR_ZH, DIR_JA):
+            q = interp._segment_queues[direction]
+            got = [q.get_nowait() for _ in range(q.qsize())]
+            self.assertEqual(len(got), 2, f"{direction} 方向应收到 2 个片段")
+            self.assertTrue(np.array_equal(got[0], blocks[0]))
+            self.assertTrue(np.array_equal(got[1], blocks[1]))
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ import numpy as np
 
 from .asr_capswriter import CapsWriterASR
 from .asr_sensevoice import SenseVoiceASR
-from .audio import AudioInput, AudioPlayer
+from .audio import AudioInput, AudioPlayer, pick_input_device
 from .config import AppConfig
 from .translate import JA_TO_ZH, ZH_TO_JA, Translator, build_translator
 from .tts import TTS
@@ -94,15 +94,47 @@ class Interpreter:
             self._player.start()
 
         vad_model = cfg.resolve(cfg.vad.model)
-        zh_input = AudioInput(cfg.audio.zh_input, target_sr=cfg.sample_rate)
-        ja_input = AudioInput(cfg.audio.ja_input, target_sr=cfg.sample_rate)
-        self._inputs = [zh_input, ja_input]
-        for item in self._inputs:
-            item.start()
-
-        self._threads = [
-            threading.Thread(target=self._capture_loop, args=(DIR_ZH, zh_input, vad_model), name="capture-zh", daemon=True),
-            threading.Thread(target=self._capture_loop, args=(DIR_JA, ja_input, vad_model), name="capture-ja", daemon=True),
+        zh_dev = pick_input_device(cfg.audio.zh_input)
+        ja_dev = pick_input_device(cfg.audio.ja_input)
+        self._threads = []
+        if zh_dev.index == ja_dev.index:
+            # 两路指向同一个输入设备：只开一条采集流，分发给两个方向的 VAD
+            # （WDM-KS 等驱动不允许同一设备同时打开两条输入流）
+            logger.info("两路共用输入设备: %s", zh_dev.label)
+            shared = AudioInput(cfg.audio.zh_input, target_sr=cfg.sample_rate, device=zh_dev)
+            self._inputs = [shared]
+            shared.start()
+            self._threads.append(
+                threading.Thread(
+                    target=self._capture_loop,
+                    args=([(DIR_ZH, vad_model), (DIR_JA, vad_model)], shared),
+                    name="capture-shared",
+                    daemon=True,
+                )
+            )
+        else:
+            zh_input = AudioInput(cfg.audio.zh_input, target_sr=cfg.sample_rate, device=zh_dev)
+            ja_input = AudioInput(cfg.audio.ja_input, target_sr=cfg.sample_rate, device=ja_dev)
+            self._inputs = [zh_input, ja_input]
+            for item in self._inputs:
+                item.start()
+            self._threads.append(
+                threading.Thread(
+                    target=self._capture_loop,
+                    args=([(DIR_ZH, vad_model)], zh_input),
+                    name="capture-zh",
+                    daemon=True,
+                )
+            )
+            self._threads.append(
+                threading.Thread(
+                    target=self._capture_loop,
+                    args=([(DIR_JA, vad_model)], ja_input),
+                    name="capture-ja",
+                    daemon=True,
+                )
+            )
+        self._threads += [
             threading.Thread(target=self._work_loop, args=(DIR_ZH,), name="work-zh", daemon=True),
             threading.Thread(target=self._work_loop, args=(DIR_JA,), name="work-ja", daemon=True),
         ]
@@ -147,32 +179,41 @@ class Interpreter:
         except Exception as exc:  # pragma: no cover - 界面回调异常不影响管线
             logger.warning("事件回调异常: %s", exc)
 
-    def _capture_loop(self, direction: str, audio_input: AudioInput, vad_model) -> None:
-        """读取采集队列 -> VAD 断句 -> 把整句放入该方向的识别队列。"""
-        try:
-            segmenter = VadSegmenter(self.cfg.vad, vad_model, sample_rate=self.cfg.sample_rate)
-        except Exception as exc:
-            logger.exception("VAD 初始化失败")
-            self._emit("error", direction, f"VAD 初始化失败: {exc}")
+    def _capture_loop(self, targets: list[tuple[str, object]], audio_input: AudioInput) -> None:
+        """读取采集队列 -> VAD 断句 -> 把整句放入各方向的识别队列。
+
+        targets 为 [(方向, VAD 模型路径), ...]，通常只有一个；两路共用设备时有两个。
+        """
+        segmenters: list[tuple[str, VadSegmenter, queue.Queue]] = []
+        for direction, vad_model in targets:
+            try:
+                segmenter = VadSegmenter(self.cfg.vad, vad_model, sample_rate=self.cfg.sample_rate)
+            except Exception as exc:
+                logger.exception("VAD 初始化失败")
+                self._emit("error", direction, f"VAD 初始化失败: {exc}")
+                continue
+            segmenters.append((direction, segmenter, self._segment_queues[direction]))
+        if not segmenters:
             return
-        out_q = self._segment_queues[direction]
         while not self._stop.is_set():
             try:
                 block = audio_input.queue.get(timeout=0.3)
             except queue.Empty:
                 continue
+            for direction, segmenter, out_q in segmenters:
+                try:
+                    for segment in segmenter.accept(block):
+                        out_q.put(segment)
+                except Exception as exc:  # pragma: no cover
+                    logger.exception("VAD 处理失败")
+                    self._emit("error", direction, f"VAD 处理失败: {exc}")
+                    segmenter.reset()
+        for _direction, segmenter, out_q in segmenters:
             try:
-                for segment in segmenter.accept(block):
+                for segment in segmenter.flush():
                     out_q.put(segment)
-            except Exception as exc:  # pragma: no cover
-                logger.exception("VAD 处理失败")
-                self._emit("error", direction, f"VAD 处理失败: {exc}")
-                segmenter.reset()
-        try:
-            for segment in segmenter.flush():
-                out_q.put(segment)
-        except Exception:  # pragma: no cover
-            pass
+            except Exception:  # pragma: no cover
+                pass
 
     def _work_loop(self, direction: str) -> None:
         in_q = self._segment_queues[direction]

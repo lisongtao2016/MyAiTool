@@ -116,33 +116,56 @@ def resample_audio(samples: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
 class AudioInput:
     """采集指定输入设备，回调中重采样为 16k 单声道 float32 并放入队列。"""
 
-    def __init__(self, device_spec: str = "", target_sr: int = 16000, max_queue: int = 400):
+    def __init__(
+        self,
+        device_spec: str = "",
+        target_sr: int = 16000,
+        max_queue: int = 400,
+        device: DeviceInfo | None = None,
+    ):
         self.device_spec = device_spec
         self.target_sr = target_sr
         self.queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=max_queue)
-        self.device: DeviceInfo | None = None
+        self.device: DeviceInfo | None = device
         self.device_sr = target_sr
         self._stream: sd.InputStream | None = None
         self._lock = threading.Lock()
         self._callback_errors = 0
 
     def start(self) -> None:
-        device = pick_input_device(self.device_spec)
+        device = self.device or pick_input_device(self.device_spec)
         dev_info = sd.query_devices(device.index)
         device_sr = int(dev_info["default_samplerate"])
         channels = 1 if dev_info["max_input_channels"] < 2 else 2
         self.device = device
         self.device_sr = device_sr
-        self._stream = sd.InputStream(
-            device=device.index,
-            channels=channels,
-            samplerate=device_sr,
-            dtype="float32",
-            blocksize=0,
-            callback=self._callback,
-        )
+        self._stream = self._open_stream(device, channels, device_sr)
         self._stream.start()
         logger.info("录音设备已开启: %s (%d Hz, %d ch)", device.label, device_sr, channels)
+
+    def _open_stream(self, device: DeviceInfo, channels: int, device_sr: int) -> sd.InputStream:
+        """打开输入流；立体声失败时回退单声道（某些驱动/独占模式下只允许特定声道数）。"""
+        last_exc: Exception | None = None
+        for ch in (channels, 1) if channels > 1 else (1,):
+            try:
+                stream = sd.InputStream(
+                    device=device.index,
+                    channels=ch,
+                    samplerate=device_sr,
+                    dtype="float32",
+                    blocksize=0,
+                    callback=self._callback,
+                )
+            except sd.PortAudioError as exc:
+                last_exc = exc
+                logger.warning("打开输入流失败（%d ch）: %s", ch, exc)
+                continue
+            self.device_sr = device_sr
+            if ch != channels:
+                logger.info("已回退为单声道采集: %s", device.label)
+            return stream
+        assert last_exc is not None
+        raise last_exc
 
     def _callback(self, indata, frames, time_info, status) -> None:
         if status:
