@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     按性能档位预先下载 Ollama 翻译模型（高配 / 中配 / 低配）。
-    高配：gemma4:12b（约 7.6GB，需独显 ≥12G 显存）
+    高配：demonbyron/HY-MT1.5-1.8B（腾讯混元翻译 1.8B，约 1.1GB，约 0.1s/句，又快又准）
     中配：qwen3:4b-instruct-2507-q4_K_M（约 2.5GB，16G 内存或 6~8G 独显）
     低配：demonbyron/HY-MT1.5-1.8B（腾讯混元翻译 1.8B，约 1.1GB，8G 内存无独显也能跑，又快又准）
 .EXAMPLE
@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 
 $Models = [ordered]@{
-    high = 'gemma4:12b'
+    high = 'demonbyron/HY-MT1.5-1.8B'
     mid  = 'qwen3:4b-instruct-2507-q4_K_M'
     low  = 'demonbyron/HY-MT1.5-1.8B'
 }

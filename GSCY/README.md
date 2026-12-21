@@ -19,7 +19,7 @@
   把临时原文以**灰字**实时刷在字幕窗原文位置（“菜发。”→“菜放时间。”→“开饭时间早上9点至下午5点。”），
   VAD 断句后先清空草稿，再由 CapsWriter 正式结果替换为白字原文；草稿不写日志、不写 SRT。`[sensevoice].interim = false` 可关闭。
 - **日语 ASR**：sherpa-onnx `OfflineRecognizer.from_sense_voice`，模型 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`（**通用多语言版**；2025-09-09 是粤语微调版，日语不可用）。
-- **翻译**：Ollama 本地大模型（默认 `gemma4:12b`，可改 `qwen3:32b` 等）。
+- **翻译**：Ollama 本地模型，默认 `demonbyron/HY-MT1.5-1.8B`（腾讯混元翻译 1.8B，1.1 GB，实测单句约 0.05~0.1 s；界面“翻译模型”下拉框可随时换 `gemma4:12b`、`qwen3:4b` 等已装模型）。
 - **TTS**：中文用 sherpa-onnx Kokoro `kokoro-int8-multi-lang-v1_1`（仅支持中/英，女声 zf_083 / 男声 zm_009）；日语用 sherpa-onnx **Supertonic 3** `sherpa-onnx-supertonic-3-tts-int8-2026-05-11`（31 种语言含日语，10 个音色 F1~F5 / M1~M5，44100Hz；Kokoro 不支持日语）。播报**男女声可选**：界面“播报音色”下拉框（女声/男声）或 `config.toml` 的 `tts.zh_gender` / `tts.ja_gender`。
 
 ## 目录结构
@@ -60,7 +60,7 @@ ollama-models/           Ollama 翻译模型（blobs + manifests，换机整包�
 ## 安装
 
 前置条件：Windows 10/11 64 位 + PowerShell 7、Python 3.11+（`uv` 或系统 Python）、Ollama。
-翻译模型按 **性能档位** 任选一个先 `ollama pull`（或安装后运行 `pwsh -File scripts\pull_models.ps1 -Profile low`）：高配 `gemma4:12b`（7.6 GB，需独显 ≥12 GB 显存、内存 ≥16 GB）、中配 `qwen3:4b-instruct-2507-q4_K_M`（2.5 GB，16 GB 内存或 6~8 GB 独显）、低配 `demonbyron/HY-MT1.5-1.8B`（腾讯混元翻译 1.8B，1.1 GB，**8 GB 内存无独显也能跑，又快又准**）。装好多个模型后，界面“翻译模型”下拉框可以随时切换（见“图形界面”）。详见下方“机器配置要求”。
+翻译模型按 **性能档位** 任选一个先 `ollama pull`（或安装后运行 `pwsh -File scripts\pull_models.ps1 -Profile low`）：高配/低配 `demonbyron/HY-MT1.5-1.8B`（腾讯混元翻译 1.8B，1.1 GB，**单句约 0.05~0.1 s，又快又准，8 GB 内存无独显也能跑**）、中配 `qwen3:4b-instruct-2507-q4_K_M`（2.5 GB，16 GB 内存或 6~8 GB 独显）。装好多个模型后，界面“翻译模型”下拉框可以随时切换（见“图形界面”）；大模型（如 `gemma4:12b`）请先用 `ollama stop` 释放其他模型再单独用，否则容易反复换入换出变慢。详见下方“机器配置要求”。
 
 ```powershell
 pwsh -File scripts\setup_env.ps1        # 创建 .venv 并安装依赖
@@ -73,7 +73,7 @@ pwsh -File scripts\setup_models.ps1     # 把模型整理进 vendor\CapsWriter-O
 
 下载脚本会按 `hk.gh-proxy.com` → `gh-proxy.org` → `gh-proxy.com` → GitHub 直连 的顺序重试；中断后重新执行即可续传。
 只重下某一条目：`pwsh -File scripts\download_models.ps1 -Only kokoro-v1_1`（可用 Id：`silero_vad` `sense-voice` `kokoro-v1_1` `supertonic-3` `capswriter` `capswriter-model`；可选引擎 `qwen3-asr-q5` `qwen3-asr-q4` `fun-asr-nano` 只有显式 `-Only` 时才会下载）。
-本仓库当前 `config.toml` 为高配（`profile = "high"`，已装好 qwen_asr 的 q5_k 模型与 `gemma4:12b`）；换到别的电脑直接在界面“性能档位”里选 **低配** 或 **中配** 即可（缺翻译模型时界面会询问并自动下载）。
+本仓库当前 `config.toml` 为高配（`profile = "high"`，已装好 qwen_asr 的 q5_k 模型与快速翻译模型 `demonbyron/HY-MT1.5-1.8B`）；换到别的电脑直接在界面“性能档位”里选 **低配** 或 **中配** 即可（缺翻译模型时界面会询问并自动下载）。
 
 **拷贝到另一台电脑**：项目目录里已用 `pwsh -File scripts\pack.ps1` 收集好三档 Ollama 模型（`ollama-models\`），整个 `GSCY` 文件夹（约 14 GB）就是完整安装包，直接拷走即可；到新电脑运行 `pwsh -File scripts\install_ollama_models.ps1` 即可把模型装入本机 Ollama。想要只带某一档的精简包用 `pwsh -File scripts\pack.ps1 -Dest E:\GSCY -Profile low`；完整步骤与排错见 [`换机安装说明.md`](换机安装说明.md)。
 
@@ -83,7 +83,7 @@ pwsh -File scripts\setup_models.ps1     # 把模型整理进 vendor\CapsWriter-O
 
 | 档位 | 中文识别 | 翻译模型（Ollama） | 运行占用 | 逐字草稿 | 适合的电脑 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **高配** `high`（默认） | `qwen_asr`（Qwen3-ASR-1.7B，最准） | `gemma4:12b`（7.6 GB 文件） | 显存约 1.6 + 8.1 = 9.7 GB | 开 | 独显 **≥12 GB 显存**、内存 ≥16 GB |
+| **高配** `high`（默认） | `qwen_asr`（Qwen3-ASR-1.7B，最准） | `demonbyron/HY-MT1.5-1.8B`（混元翻译 1.8B，1.1 GB 文件，约 0.1 s/句） | 显存约 1.6 + 1.3 = 2.9 GB | 开 | 独显（Vulkan）≥4 GB 显存、内存 ≥16 GB |
 | **中配** `mid` | `sensevoice`（最快，准确率一般） | `qwen3:4b-instruct-2507-q4_K_M`（2.5 GB 文件） | 显存或内存约 2.9 GB | 开 | 内存 16 GB（纯 CPU）或独显 6~8 GB |
 | **低配** `low` | `sensevoice` | `demonbyron/HY-MT1.5-1.8B`（混元翻译 1.8B，1.1 GB 文件） | 显存或内存约 1.3 GB | 关 | **8 GB 内存、无独显**的电脑 |
 
@@ -103,7 +103,7 @@ pwsh -File scripts\setup_models.ps1     # 把模型整理进 vendor\CapsWriter-O
 | 逐字草稿（第二份 SenseVoice，zh） | ~270 MB | 仅高/中配开启（低配 `interim = false` 不加载） |
 | 中文 TTS（Kokoro） | ~420 MB | 第一次合成中文时惰性加载 |
 | 日语 TTS（Supertonic） | ~210 MB | 第一次合成日语时惰性加载 |
-| Ollama 翻译模型 | 1.3 GB（low）/ 2.9 GB（mid）/ 8.1 GB（high） | `ollama ps` 实测（含上下文缓存） |
+| Ollama 翻译模型 | 1.3 GB（low/high）/ 2.9 GB（mid）；手动选 `gemma4:12b` 约 8.1 GB | `ollama ps` 实测（含上下文缓存） |
 
 **8 GB 内存机器跑低配的预算**：Windows 约 2.5~3 GB + 本程序约 1.0 GB（SenseVoice 300 MB + TTS 630 MB + Python 基线）+ `demonbyron/HY-MT1.5-1.8B` 约 1.3~1.8 GB + Ollama 服务本身约 0.3 GB ≈ **5.3~6.3 GB**，可运行。若仍吃紧：界面取消勾选“合成语音”（或 `[tts] engine = "none"`）再省约 0.6 GB；翻译引擎改 `openai` 走云端 API 则完全不占本地内存（需要联网）。
 
@@ -112,12 +112,12 @@ pwsh -File scripts\setup_models.ps1     # 把模型整理进 vendor\CapsWriter-O
 | 系统 | Windows 10/11 64 位 | 同左 | CapsWriter 仅保证 Windows；需 VC++ 运行库、PowerShell 7、Python 3.11+（`tomllib` 要求）；`uv` 可选 |
 | CPU | 4 核 x86-64（支持 AVX2） | 8 核及以上 | VAD、SenseVoice、TTS 合成都在 CPU 上跑；低配纯 CPU 翻译 1.8B 模型也很快（本机 GPU 实测平均 0.08 s/句） |
 | 内存 | 8 GB | 32 GB（16 GB 可跑中配） | 见上方各档位内存构成 |
-| 显卡 | 集成显卡即可（低配 = SenseVoice + `demonbyron/HY-MT1.5-1.8B` 纯 CPU） | NVIDIA 独显 **≥12 GB 显存**（16 GB 更稳） | 高配 `qwen_asr` 约占 1.6 GB 显存（Vulkan）+ Ollama `gemma4:12b` 约 8.1 GB（Q4，7.6 GB 文件）；6~8 GB 显卡选中配 |
-| 磁盘 | 约 4 GB（不装 Qwen3-ASR 与 gemma4:12b） | 约 11 GB | 程序与模型：`models/` 0.56 GB（VAD/SenseVoice/Kokoro/Supertonic）+ `vendor/` 2.76 GB（其中 `Qwen3-ASR` 2.0 GB、`SenseVoice-Small` 0.45 GB）；Ollama `gemma4:12b` 7.6 GB（中配 2.5 GB / 低配 1.1 GB）；下载缓存预留 ~2 GB |
+| 显卡 | 集成显卡即可（低配 = SenseVoice + `demonbyron/HY-MT1.5-1.8B` 纯 CPU） | 独显（Vulkan）≥4 GB 显存 | 高配 `qwen_asr` 约占 1.6 GB 显存（Vulkan）+ Ollama `demonbyron/HY-MT1.5-1.8B` 约 1.3 GB；若手动切到 `gemma4:12b` 需再预留约 8.1 GB 显存（≥12 GB 显存更稳，且不要与其他 Ollama 模型长期同时常驻） |
+| 磁盘 | 约 4 GB（不装 Qwen3-ASR） | 约 11 GB（含三档打包模型） | 程序与模型：`models/` 0.56 GB（VAD/SenseVoice/Kokoro/Supertonic）+ `vendor/` 2.76 GB（其中 `Qwen3-ASR` 2.0 GB、`SenseVoice-Small` 0.45 GB）；Ollama 默认模型 `demonbyron/HY-MT1.5-1.8B` 1.1 GB（中配 2.5 GB / 可选 `gemma4:12b` 7.6 GB）；下载缓存预留 ~2 GB |
 | 音频 | 一个麦克风 + 一个扬声器/耳机 | 同左；听电脑播放声可直接用输入设备里的 `[系统声音回环]`（WASAPI loopback，无需声卡支持） | 设备名子串写在 `config.toml [audio]`；界面里也可下拉选择 |
 | 网络 | 运行时**完全离线** | 同左 | 仅首次下载模型 / `ollama pull` 需要联网 |
 
-参考性能（本机 RTX 5080 16 GB + Ryzen 9 9950X3D + 94 GB 内存）：CapsWriter `qwen_asr` 服务端冷启动 ~6.6 s、冷启动首次识别 ~6 s、之后每句 ~200 ms；整条“中文识别(Qwen3-ASR) + `gemma4:12b` 翻译”耗时 ~0.6 s；边说边出字草稿每次 ~60 ms；TTS 合成日语 Supertonic ~0.37 s、中文 Kokoro ~2 s（`tts.num_threads = 2`，可调大）；端到端“说完→听到译文”约 1~3 s。翻译单句实测（zh→ja + ja→zh 共 8 句平均）：`gemma4:12b` 约 0.29 s（8 句全对）、`qwen3:4b-instruct-2507-q4_K_M` 约 0.09 s、`demonbyron/HY-MT1.5-1.8B` 约 0.08 s（又快又准，8 GB 机器推荐）、`qwen3:1.7b` 约 0.07 s 但偶有漏译/残留中文、`qwen3.5:2b` 约 0.13 s 但质量不稳（不推荐）；更大的 4B 级模型（约 2.5 GB 文件、运行约 2.9 GB）留给中/高配，8 GB 机器不必考虑。CapsWriter 官方参考（20 s 音频）：Qwen3-ASR-1.7B 在 CPU (U9-285H) 约 4.0 s、RTX5050 约 1.0 s；SenseVoice-Small CPU 约 0.6 s、RTX5050 约 0.15 s。
+参考性能（本机 RTX 5080 16 GB + Ryzen 9 9950X3D + 94 GB 内存）：CapsWriter `qwen_asr` 服务端冷启动 ~6.6 s、冷启动首次识别 ~6 s、之后每句 ~200 ms；整条“中文识别(Qwen3-ASR) + `demonbyron/HY-MT1.5-1.8B` 翻译”耗时 ~0.35 s（ASR ~0.2 s + MT ~0.1 s）；边说边出字草稿每次 ~60 ms；TTS 合成日语 Supertonic ~0.3 s、中文 Kokoro ~2.7 s（实测调大 `tts.num_threads`（2→8）无明显变化，瓶颈不在线程数）；端到端“说完→听到译文”约 1~3 s。翻译单句实测（干净的单模型常驻）：`demonbyron/HY-MT1.5-1.8B` 约 0.05~0.1 s（默认，全档位适用，又快又准）、`qwen3:4b-instruct-2507-q4_K_M` 约 0.09 s（中配）、`gemma4:12b` 干净时约 0.3 s；但显存吃紧或 Ollama 同时常驻多个模型时（`ollama ps` 会列出多个模型），大模型会反复换入换出，本机实测 `gemma4:12b` 单句变成 **10~20 s**（日志会打“Ollama 翻译较慢”警告），因此默认高配也改用 HY-MT 小模型；`qwen3:1.7b` 约 0.07 s 但偶有漏译/残留中文、`qwen3.5:2b` 约 0.13 s 但质量不稳（不推荐）。日志里每句都会打印 `句级耗时 [方向]: ASR x.xxs  MT x.xxs  TTS x.xxs`，可直接定位卡在哪一步。CapsWriter 官方参考（20 s 音频）：Qwen3-ASR-1.7B 在 CPU (U9-285H) 约 4.0 s、RTX5050 约 1.0 s；SenseVoice-Small CPU 约 0.6 s、RTX5050 约 0.15 s。
 
 **降低配置的几种做法**（优先用界面“性能档位”）：
 
@@ -198,7 +198,7 @@ pwsh -File scripts\run_gui.ps1
 | --- | --- |
 | `mt.engine` | `ollama`（默认）/ `openai` / `echo` |
 | `general.direction` | 翻译方向：`zh2ja`（默认，我说中文→播日语）/ `ja2zh`（输入日语→播中文）/ `both`（双向）；图形界面单选按钮和 `--direction` 会覆盖它 |
-| `general.profile` | 性能档位：`high`（高配，默认，`qwen_asr` + `gemma4:12b` + 草稿开）/ `mid`（中配，`sensevoice` + `qwen3:4b-instruct-2507-q4_K_M` + 草稿开）/ `low`（低配，`sensevoice` + `demonbyron/HY-MT1.5-1.8B` + 草稿关）；界面“性能档位”下拉框与 `--profile` 可覆盖它。档位会覆盖 `capswriter.model_type`、`mt.ollama.model`（仅 `mt.engine = "ollama"` 时，且 `general.mt_model` 非空时以它为准）和 `sensevoice.interim`，其余键以本文件为准 |
+| `general.profile` | 性能档位：`high`（高配，默认，`qwen_asr` + `demonbyron/HY-MT1.5-1.8B` + 草稿开）/ `mid`（中配，`sensevoice` + `qwen3:4b-instruct-2507-q4_K_M` + 草稿开）/ `low`（低配，`sensevoice` + `demonbyron/HY-MT1.5-1.8B` + 草稿关）；界面“性能档位”下拉框与 `--profile` 可覆盖它。档位会覆盖 `capswriter.model_type`、`mt.ollama.model`（仅 `mt.engine = "ollama"` 时，且 `general.mt_model` 非空时以它为准）和 `sensevoice.interim`，其余键以本文件为准 |
 | `general.mt_model` | 手动指定 Ollama 翻译模型（界面“翻译模型”下拉框，点“保存为默认”写回这里）：留空 = 跟随性能档位预设；填模型名（如 `"demonbyron/HY-MT1.5-1.8B"`）= 固定用这个模型，切档位也不变，且启动时若未安装会询问是否自动 `ollama pull` |
 | `mt.ollama.model` | 任意已 pull 的 Ollama 模型（会被 `general.mt_model` / `general.profile` 覆盖，直接改这里只有在 `mt_model` 留空且档位预设相同时才生效；界面下拉框或 `general.mt_model` 才是推荐改法）；`think=false` 关闭思考链 |
 | `mt.ollama.timeout` | 默认 120s，兼容冷加载模型 |
@@ -236,4 +236,4 @@ Ollama 模型检测与 `/api/pull` 流式下载（假 HTTP 客户端）、
 - 设备列表只有 WDM-KS 输入时（如本机），录音为内核流方式，可能无法与其他程序共享同一麦克风。
 - 会话录制的是采集到的那一路 16k 单声道音频（不含播报的 TTS 声音）；双向两路不同设备时保存为两个 WAV，历史录音窗口里用下拉框选择回放其中一路，不会混音播放。
 - 录音时长与字幕时间轴以采集线程开始运行为 0 点，启动时加载模型的时间不计入。
-- 翻译质量取决于本地模型大小：`gemma4:12b` 响应约 0.3s/句，`qwen3:32b` 质量更好但显存占用约 20GB（本机 16GB 显存需部分落 CPU，会明显变慢）。
+- 翻译速度取决于模型大小与显存状态：默认 `demonbyron/HY-MT1.5-1.8B` 约 0.05~0.1 s/句；`gemma4:12b` 干净单模型时约 0.3 s/句，但显存不足或 Ollama 同时常驻多个模型时会反复换入换出，实测可慢到 10~20 s/句（用 `ollama ps` 查看、`ollama stop <模型>` 释放不需要的模型；日志里的“Ollama 翻译较慢”警告会提示）；`qwen3:32b` 质量更好但显存占用约 20 GB（本机 16 GB 显存需部分落 CPU，会明显变慢）。

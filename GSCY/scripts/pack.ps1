@@ -41,7 +41,7 @@ $sourceIsRepo = Test-Path -LiteralPath (Join-Path $RepoOllama 'blobs')
 $ollamaSource = if ($sourceIsRepo) { $RepoOllama } else { $OllamaModelsDir }
 
 $OllamaModel = [ordered]@{
-    high = 'gemma4:12b'
+    high = 'demonbyron/HY-MT1.5-1.8B'
     mid  = 'qwen3:4b-instruct-2507-q4_K_M'
     low  = 'demonbyron/HY-MT1.5-1.8B'
 }

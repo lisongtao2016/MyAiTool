@@ -153,6 +153,14 @@ class TTS:
         gen.extra = {"lang": "ja"}
         return engine.generate(text, gen)
 
+    def warmup(self, langs: tuple[str, ...]) -> None:
+        """启动时预加载指定语言的 TTS 引擎，避免第一句播报前才加载（中文约 2~5s）。"""
+        for lang in langs:
+            if lang not in ("zh", "ja"):
+                continue
+            with self._lock:
+                self._get_engine(lang)
+
     def synthesize(self, text: str, lang: str) -> tuple[np.ndarray, int]:
         text = text.strip()
         if not text:

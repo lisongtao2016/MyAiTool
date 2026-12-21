@@ -68,6 +68,8 @@ class OllamaTranslator:
             "num_predict": cfg.num_predict,
             "num_ctx": cfg.num_ctx,
         }
+        # 相同句子（如口头禅/应答）直接复用上次译文，省掉一次模型调用
+        self._cache: dict[tuple[str, str], str] = {}
 
     def check(self) -> None:
         """启动时检查 Ollama 与模型是否可用。"""
@@ -89,6 +91,10 @@ class OllamaTranslator:
         text = text.strip()
         if not text:
             return ""
+        cache_key = (source_lang, text)
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            return cached
         payload = {
             "model": self.cfg.model,
             "messages": [
@@ -111,8 +117,21 @@ class OllamaTranslator:
             raise RuntimeError(f"Ollama 请求失败: {exc}") from exc
         content = ((resp.json().get("message") or {}).get("content") or "").strip()
         elapsed = time.perf_counter() - started
-        logger.debug("Ollama 翻译 %.2fs: %s -> %s", elapsed, text, content)
-        return _clean_output(content)
+        if elapsed > 1.5:
+            logger.warning(
+                "Ollama 翻译较慢（%.2fs，模型 %s）：可能是同时常驻了多个 Ollama 模型或显存不足，"
+                "可用 `ollama ps` 查看、`ollama stop <模型>` 释放",
+                elapsed,
+                self.cfg.model,
+            )
+        else:
+            logger.debug("Ollama 翻译 %.2fs: %s -> %s", elapsed, text, content)
+        result = _clean_output(content)
+        if result:
+            if len(self._cache) >= 256:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[cache_key] = result
+        return result
 
     def close(self) -> None:
         self._client.close()

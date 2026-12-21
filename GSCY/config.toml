@@ -11,9 +11,11 @@ direction = "zh2ja"
 # （界面“性能档位”下拉框可切换，点“保存为默认”写回这里；命令行可用 --profile low）
 # 档位只覆盖下面 3 项，其余配置仍以本文件为准：
 #   [capswriter] model_type、[mt.ollama] model（仅 engine = "ollama" 时）、[sensevoice] interim
-#   high：qwen_asr + gemma4:12b（约 7.6 GB）+ 草稿开 —— 独显 ≥12G 显存、内存 ≥16G
+#   high：qwen_asr + demonbyron/HY-MT1.5-1.8B（混元翻译 1.8B，约 1.1 GB，约 0.1s/句）+ 草稿开 —— 独显 ≥12G 显存、内存 ≥16G
 #   mid ：sensevoice + qwen3:4b-instruct-2507-q4_K_M（约 2.5 GB）+ 草稿开 —— 16G 内存或 6~8G 独显
 #   low ：sensevoice + demonbyron/HY-MT1.5-1.8B（混元翻译 1.8B，约 1.1 GB，又快又准）+ 草稿关 —— 8G 内存、无独显也能跑
+# 注意：大模型（如 gemma4:12b）单句虽也快，但显存吃紧或同时常驻多个 Ollama 模型时会反复换入换出，
+#       实测单句可能变成 10~20 秒；要固定用大模型请设 [general] mt_model（并先 ollama stop 其他模型）。
 # 中/低配的 Ollama 模型未安装时：界面点“开始”会询问是否自动下载，或执行
 #   pwsh -File scripts\pull_models.ps1           # 按本档位下载
 #   pwsh -File scripts\pull_models.ps1 -Profile low
@@ -82,8 +84,8 @@ engine = "ollama"
 [mt.ollama]
 host = "http://127.0.0.1:11434"
 # 注意：model 会被 [general] profile 覆盖（或在 [general] mt_model 指定时被 mt_model 覆盖）：
-#   high -> gemma4:12b / mid -> qwen3:4b-instruct-2507-q4_K_M / low -> demonbyron/HY-MT1.5-1.8B
-model = "gemma4:12b"
+#   high -> demonbyron/HY-MT1.5-1.8B / mid -> qwen3:4b-instruct-2507-q4_K_M / low -> demonbyron/HY-MT1.5-1.8B
+model = "demonbyron/HY-MT1.5-1.8B"
 think = false
 temperature = 0.2
 num_predict = 256

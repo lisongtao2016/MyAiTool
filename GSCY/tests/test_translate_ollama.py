@@ -10,6 +10,9 @@ import httpx
 
 from gscy.config import OllamaConfig
 from gscy.translate import (
+    JA_TO_ZH,
+    ZH_TO_JA,
+    OllamaTranslator,
     installed_ollama_models,
     ollama_model_ready,
     ollama_models,
@@ -151,6 +154,38 @@ class OllamaModelTest(unittest.TestCase):
         with mock.patch("gscy.translate.httpx.Client", side_effect=boom):
             with self.assertRaises(RuntimeError):
                 pull_ollama_model(cfg)
+
+
+class _FakePostClient:
+    """只实现 post 的假 httpx.Client：记录调用次数并返回固定译文。"""
+
+    def __init__(self, content: str):
+        self.content = content
+        self.calls: list[dict] = []
+
+    def post(self, url, **kwargs):
+        self.calls.append({"url": url, **kwargs})
+        return _FakeResponse({"message": {"content": self.content}})
+
+    def close(self) -> None:
+        pass
+
+
+class OllamaTranslatorTest(unittest.TestCase):
+    def test_repeated_text_uses_cache(self) -> None:
+        """同一句原文第二次直接命中缓存，不再请求 Ollama；不同方向分开缓存。"""
+        client = _FakePostClient("好的。")
+        with mock.patch("gscy.translate.httpx.Client", return_value=client):
+            tr = OllamaTranslator(OllamaConfig(model="demonbyron/HY-MT1.5-1.8B"))
+            self.assertEqual(tr.translate("はい。", JA_TO_ZH), "好的。")
+            self.assertEqual(tr.translate("  はい。  ", JA_TO_ZH), "好的。")
+            self.assertEqual(len(client.calls), 1)
+            self.assertEqual(client.calls[0]["json"]["model"], "demonbyron/HY-MT1.5-1.8B")
+            # 同一文本但方向不同：不能复用中文方向的缓存
+            tr.translate("はい。", ZH_TO_JA)
+            self.assertEqual(len(client.calls), 2)
+            self.assertEqual(tr.translate("", JA_TO_ZH), "")
+            self.assertEqual(len(client.calls), 2)
 
 
 if __name__ == "__main__":

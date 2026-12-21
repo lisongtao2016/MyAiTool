@@ -174,11 +174,11 @@ class ConfigTest(unittest.TestCase):
         # 缺省配置走 high 档
         missing = load_config(Path(tempfile.gettempdir()) / "gscy-no-such.toml")
         self.assertEqual(missing.profile, "high")
-        # 仓库配置当前是高配：qwen_asr + gemma4:12b + 草稿开
+        # 仓库配置当前是高配：qwen_asr + HY-MT1.5-1.8B（快） + 草稿开
         repo = load_config()
         self.assertEqual(repo.profile, "high")
         self.assertEqual(repo.capswriter.model_type, "qwen_asr")
-        self.assertEqual(repo.mt.ollama.model, "gemma4:12b")
+        self.assertEqual(repo.mt.ollama.model, "demonbyron/HY-MT1.5-1.8B")
         self.assertTrue(repo.sensevoice.interim)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -203,7 +203,7 @@ class ConfigTest(unittest.TestCase):
             # 切回 high
             apply_profile(cfg, "high")
             self.assertEqual(cfg.capswriter.model_type, "qwen_asr")
-            self.assertEqual(cfg.mt.ollama.model, "gemma4:12b")
+            self.assertEqual(cfg.mt.ollama.model, "demonbyron/HY-MT1.5-1.8B")
             self.assertTrue(cfg.sensevoice.interim)
 
             # 非 ollama 翻译引擎时不改 ollama 模型名
@@ -250,7 +250,7 @@ class ConfigTest(unittest.TestCase):
             # 清空 mt_model 后回到档位预设
             cfg.mt_model = ""
             apply_profile(cfg, "high")
-            self.assertEqual(cfg.mt.ollama.model, "gemma4:12b")
+            self.assertEqual(cfg.mt.ollama.model, "demonbyron/HY-MT1.5-1.8B")
             # 保存写回 [general]，且空串表示跟随档位
             save_general_settings(path, {"mt_model": ""})
             self.assertEqual(load_config(path).mt_model, "")

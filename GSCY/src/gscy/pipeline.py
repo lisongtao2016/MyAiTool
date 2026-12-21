@@ -137,6 +137,24 @@ class Interpreter:
         elif cfg.tts.engine.lower() not in ("kokoro", "none"):
             raise ValueError(f"未知 TTS 引擎: {cfg.tts.engine}（可选 kokoro / none）")
 
+        if self._tts is not None:
+            # 启动时预加载 TTS 引擎（按当前方向与播报开关），避免第一句临时加载卡顿（中文约 2~5s）
+            want_langs: list[str] = []
+            for direction in active:
+                target = _DIR_LANG[direction][1]
+                flag = cfg.tts.play_zh if target == "zh" else cfg.tts.play_ja
+                if flag and target not in want_langs:
+                    want_langs.append(target)
+            if want_langs:
+                self._emit("info", main_dir, "正在加载语音合成模型…")
+                try:
+                    self._tts.warmup(tuple(want_langs))
+                except Exception as exc:
+                    logger.exception("语音合成模型预加载失败")
+                    self._emit("error", main_dir, f"语音合成模型加载失败: {exc}")
+                    self._tts.close()
+                    self._tts = None
+
         if cfg.tts.playback:
             self._player = AudioPlayer(cfg.audio.output)
             self._player.start()
@@ -408,6 +426,7 @@ class Interpreter:
     def _process_segment(self, direction: str, segment: np.ndarray) -> None:
         source_lang, target_lang = _DIR_LANG[direction]
         self._state(direction, PHASE_ASR)
+        t_asr = time.perf_counter()
         try:
             text = self._transcribe(direction, segment)
         except Exception as exc:
@@ -415,6 +434,7 @@ class Interpreter:
             self._emit("error", direction, f"识别失败: {exc}")
             self._state(direction, PHASE_LISTENING)
             return
+        asr_s = time.perf_counter() - t_asr
         text = " ".join(text.split())
         if not text:
             self._state(direction, PHASE_LISTENING)
@@ -422,6 +442,7 @@ class Interpreter:
         self._emit("asr", direction, text)
 
         self._state(direction, PHASE_MT)
+        t_mt = time.perf_counter()
         try:
             translated = self._translator.translate(text, source_lang) if self._translator else ""
         except Exception as exc:
@@ -429,6 +450,7 @@ class Interpreter:
             self._emit("error", direction, f"翻译失败: {exc}")
             self._state(direction, PHASE_LISTENING)
             return
+        mt_s = time.perf_counter() - t_mt
         translated = " ".join(translated.split())
         if not translated:
             self._state(direction, PHASE_LISTENING)
@@ -436,15 +458,19 @@ class Interpreter:
         self._emit("mt", direction, translated)
 
         if self._tts is None or self._player is None or not self._player.enabled:
+            self._log_timing(direction, asr_s, mt_s, 0.0, text, translated)
             self._state(direction, PHASE_LISTENING)
             return
         # 分方向播报开关：关掉某方向的播报后，该方向只显示字幕（不合成也不播报）
         if not (self.cfg.tts.play_zh if target_lang == "zh" else self.cfg.tts.play_ja):
+            self._log_timing(direction, asr_s, mt_s, 0.0, text, translated)
             self._state(direction, PHASE_LISTENING)
             return
         self._state(direction, PHASE_TTS)
+        t_tts = time.perf_counter()
         try:
             samples, sr = self._tts.synthesize(translated, target_lang)
+            tts_s = time.perf_counter() - t_tts
             self._playing.add(direction)
             self._player.enqueue(samples, sr)
         except Exception as exc:
@@ -453,7 +479,17 @@ class Interpreter:
             self._emit("error", direction, f"语音合成失败: {exc}")
             self._state(direction, PHASE_LISTENING)
             return
+        self._log_timing(direction, asr_s, mt_s, tts_s, text, translated)
         self._state(direction, PHASE_PLAY)
+
+    @staticmethod
+    def _log_timing(
+        direction: str, asr_s: float, mt_s: float, tts_s: float, text: str, translated: str
+    ) -> None:
+        logger.info(
+            "句级耗时 [%s]: ASR %.2fs  MT %.2fs  TTS %.2fs | %s -> %s",
+            direction, asr_s, mt_s, tts_s, text, translated,
+        )
 
     def _transcribe(self, direction: str, segment: np.ndarray) -> str:
         if direction == DIR_ZH:

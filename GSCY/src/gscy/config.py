@@ -72,7 +72,9 @@ class SenseVoiceConfig:
 @dataclass
 class OllamaConfig:
     host: str = "http://127.0.0.1:11434"
-    model: str = "gemma4:12b"
+    # 默认用专翻小模型：1.1GB，单句约 0.05~0.1s；大模型（如 gemma4:12b）在
+    # 同时加载多个模型/显存吃紧时会反复换入换出，单句可能要 10~20s
+    model: str = "demonbyron/HY-MT1.5-1.8B"
     think: bool = False
     temperature: float = 0.2
     num_predict: int = 256
@@ -136,6 +138,8 @@ DIRECTION_MODES = ("zh2ja", "ja2zh", "both")
 # 性能档位：按电脑配置选 高配 / 中配 / 低配（config.toml 的 [general] profile，界面“性能档位”下拉框可切换）。
 # 档位只覆盖与内存/显存开销直接相关的 3 项，其余配置仍以 config.toml 为准：
 #   [capswriter].model_type、[mt.ollama].model（仅 mt.engine = "ollama" 时）、[sensevoice].interim
+# 翻译默认用专翻小模型 demonbyron/HY-MT1.5-1.8B（约 1.1 GB，单句约 0.05~0.1s）；需要更大模型可把
+# [general] mt_model 设为已 pull 的模型（如 gemma4:12b），但多模型常驻或显存吃紧时会明显变慢。
 PROFILE_LEVELS = ("high", "mid", "low")
 
 
@@ -164,10 +168,10 @@ PROFILES: dict[str, ProfilePreset] = {
     "high": ProfilePreset(
         level="high",
         label="高配",
-        hint="独显 ≥12G 显存 / 内存 ≥16G，识别最准",
+        hint="独显（Vulkan）≥4G 显存 / 内存 ≥16G，识别最准",
         capswriter_model_type="qwen_asr",
-        ollama_model="gemma4:12b",
-        ollama_model_size="7.6 GB",
+        ollama_model="demonbyron/HY-MT1.5-1.8B",
+        ollama_model_size="1.1 GB",
         interim=True,
     ),
     "mid": ProfilePreset(
