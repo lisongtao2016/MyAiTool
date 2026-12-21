@@ -37,6 +37,15 @@ $Items = @(
        Dest = 'vendor/CapsWriter-Offline-20260914.zip'; Archive = 'zip'; ExtractTo = 'vendor/.caps-zip' }
     @{ Id = 'capswriter-model'; Url = 'https://github.com/HaujetZhao/CapsWriter-Offline/releases/download/models/Sensevoice-Small-ONNX.zip';
        Dest = 'vendor/Sensevoice-Small-ONNX.zip'; Archive = 'zip'; ExtractTo = 'vendor/.capswriter-model' }
+    # ---- 可选的中文 ASR 引擎（默认不下载，用 -Only 指定；对应 config.toml 的 [capswriter].model_type） ----
+    # Qwen3-ASR-1.7B：准确率最高（类豆包的大模型 ASR），独显推荐 q5_k，集显/显存小用 q4_k
+    @{ Id = 'qwen3-asr-q5';    Url = 'https://github.com/HaujetZhao/CapsWriter-Offline/releases/download/models/Qwen3-ASR-1.7B-q5_k.zip';
+       Dest = 'vendor/Qwen3-ASR-1.7B-q5_k.zip'; Archive = 'zip'; ExtractTo = 'vendor/.qwen-asr-q5'; Optional = $true }
+    @{ Id = 'qwen3-asr-q4';    Url = 'https://github.com/HaujetZhao/CapsWriter-Offline/releases/download/models/Qwen3-ASR-1.7B-q4_k.zip';
+       Dest = 'vendor/Qwen3-ASR-1.7B-q4_k.zip'; Archive = 'zip'; ExtractTo = 'vendor/.qwen-asr-q4'; Optional = $true }
+    # Fun-ASR-Nano：准确率介于 SenseVoice 与 Qwen3-ASR 之间，显存占用更小
+    @{ Id = 'fun-asr-nano';    Url = 'https://github.com/HaujetZhao/CapsWriter-Offline/releases/download/models/Fun-ASR-Nano-GGUF.zip';
+       Dest = 'vendor/Fun-ASR-Nano-GGUF.zip'; Archive = 'zip'; ExtractTo = 'vendor/.fun-asr-nano'; Optional = $true }
 )
 
 function Get-FileSizeFromServer {
@@ -74,6 +83,8 @@ Write-Host "== GSCY 模型下载 ==  根目录: $Root" -ForegroundColor Cyan
 
 foreach ($item in $Items) {
     if ($Only.Count -gt 0 -and ($item.Id -notin $Only)) { continue }
+    # 可选条目（Optional）只有显式 -Only 指定时才下载，避免默认拉 GB 级大模型
+    if ($item.Optional -and ($item.Id -notin $Only)) { continue }
     $destPath = Join-Path $Root $item.Dest
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destPath) | Out-Null
     $size = Get-FileSizeFromServer -Url $item.Url

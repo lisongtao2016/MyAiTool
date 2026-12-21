@@ -1,6 +1,7 @@
 .venv/
 models/
 vendor/
+ollama-models/
 logs/
 __pycache__/
 *.pyc

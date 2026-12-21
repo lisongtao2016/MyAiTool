@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib.util
 import json
 import logging
+import sys
 import time
 import uuid
 from typing import Any
@@ -81,6 +83,43 @@ def pick_result_text(msg: dict[str, Any]) -> str:
     return (msg.get("text_accu") or "").strip()
 
 
+_ZHCONV: Any = None
+_ZHCONV_LOADED = False
+
+
+def simplify_chinese(text: str) -> str:
+    """把繁体字转成简体（Qwen3-ASR 等引擎偶尔会输出繁体，如“開放時間”）。
+
+    使用 CapsWriter 发行版自带的 ``core/tools/zhconv`` 词表；找不到词表时原样返回。
+    """
+    global _ZHCONV, _ZHCONV_LOADED
+    if not _ZHCONV_LOADED:
+        _ZHCONV_LOADED = True
+        try:
+            from .config import ROOT
+
+            pkg_dir = ROOT / "vendor" / "CapsWriter-Offline" / "core" / "tools" / "zhconv"
+            init = pkg_dir / "__init__.py"
+            if init.exists():
+                spec = importlib.util.spec_from_file_location(
+                    "gscy._vendor_zhconv", init, submodule_search_locations=[str(pkg_dir)]
+                )
+                if spec is not None and spec.loader is not None:
+                    module = importlib.util.module_from_spec(spec)
+                    sys.modules[spec.name] = module
+                    spec.loader.exec_module(module)
+                    _ZHCONV = module.convert
+        except Exception as exc:  # pragma: no cover - 词表缺失不影响识别
+            logger.debug("加载简繁转换词表失败: %s", exc)
+            _ZHCONV = None
+    if _ZHCONV is None or not text:
+        return text
+    try:
+        return _ZHCONV(text, "zh-cn")
+    except Exception:  # pragma: no cover
+        return text
+
+
 class CapsWriterError(RuntimeError):
     """CapsWriter 服务端不可用或识别失败。"""
 
@@ -140,7 +179,7 @@ class CapsWriterASR:
                             if text:
                                 logger.debug("CapsWriter 中间结果: %s", text)
                             continue
-                        return pick_result_text(msg)
+                        return simplify_chinese(pick_result_text(msg))
         except TimeoutError as exc:
             raise CapsWriterError("CapsWriter 识别超时") from exc
         except OSError as exc:

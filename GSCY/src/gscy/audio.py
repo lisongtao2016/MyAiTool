@@ -63,7 +63,14 @@ def _prefer_api(devices: list[DeviceInfo]) -> list[DeviceInfo]:
 
 
 def _match_device(spec: str, devices: list[DeviceInfo], default_index: int | None) -> DeviceInfo:
-    """根据名称子串挑选设备；空串时尽量选默认麦克风。"""
+    """根据设备描述挑选设备；空串时尽量选默认麦克风。
+
+    spec 支持三种写法：
+      - ``""``           系统默认设备
+      - ``"麦克风"``     名称子串（命中多个时优先 WASAPI）
+      - ``"麦克风@MME"`` 名称子串 + 宿主 API 子串（界面下拉框保存的就是这种）
+      - ``"#13"``        设备编号（PortAudio 索引，重启后可能变化）
+    """
     if not spec:
         if not devices:
             raise RuntimeError("系统没有任何可用音频设备")
@@ -78,11 +85,30 @@ def _match_device(spec: str, devices: list[DeviceInfo], default_index: int | Non
                 return dev
         return candidates[0]
 
-    needle = spec.strip().casefold()
-    matches = [d for d in devices if needle in d.name.casefold()]
+    spec = spec.strip()
+    if spec.startswith("#") and spec[1:].isdigit():
+        index = int(spec[1:])
+        for dev in devices:
+            if dev.index == index:
+                return dev
+        raise RuntimeError(f"找不到编号为 {index} 的音频设备（设备列表可能已变化）")
+
+    name, _, api = spec.partition("@")
+    needle = name.strip().casefold()
+    api_needle = api.strip().casefold()
+    matches = [
+        d
+        for d in devices
+        if needle in d.name.casefold() and (not api_needle or api_needle in d.hostapi.casefold())
+    ]
     if not matches:
         raise RuntimeError(f"找不到名称包含 “{spec}” 的音频设备")
     return _prefer_api(matches)[0]
+
+
+def device_spec(dev: DeviceInfo) -> str:
+    """把设备转成可写入配置的 spec（名称@宿主API），供界面下拉框保存。"""
+    return f"{dev.name}@{dev.hostapi}"
 
 
 def pick_input_device(spec: str) -> DeviceInfo:
@@ -208,10 +234,16 @@ class AudioPlayer:
         self._device_sr = 48000
         self._channels = 1
         self._enabled = True
+        self._busy = False
 
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def busy(self) -> bool:
+        """是否还有正在播放或排队待播的音频。"""
+        return self._busy or not self._queue.empty()
 
     @enabled.setter
     def enabled(self, value: bool) -> None:
@@ -247,19 +279,23 @@ class AudioPlayer:
                 item = self._queue.get()
                 if item is None:
                     break
-                samples, sr = item
-                if stream is None:
-                    stream = sd.OutputStream(
-                        device=self._device_index,
-                        samplerate=self._device_sr,
-                        channels=self._channels,
-                        dtype="float32",
-                    )
-                    stream.start()
-                data = resample_audio(samples, sr, self._device_sr)
-                if self._channels > 1:
-                    data = np.repeat(data[:, None], self._channels, axis=1)
-                stream.write(np.ascontiguousarray(data, dtype=np.float32))
+                self._busy = True
+                try:
+                    samples, sr = item
+                    if stream is None:
+                        stream = sd.OutputStream(
+                            device=self._device_index,
+                            samplerate=self._device_sr,
+                            channels=self._channels,
+                            dtype="float32",
+                        )
+                        stream.start()
+                    data = resample_audio(samples, sr, self._device_sr)
+                    if self._channels > 1:
+                        data = np.repeat(data[:, None], self._channels, axis=1)
+                    stream.write(np.ascontiguousarray(data, dtype=np.float32))
+                finally:
+                    self._busy = False
         except Exception as exc:  # pragma: no cover
             logger.exception("播报线程异常: %s", exc)
         finally:

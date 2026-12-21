@@ -10,7 +10,7 @@ import unittest
 import numpy as np
 from websockets.asyncio.server import serve
 
-from gscy.asr_capswriter import CapsWriterASR, CapsWriterError
+from gscy.asr_capswriter import CapsWriterASR, CapsWriterError, simplify_chinese
 from gscy.config import CapsWriterConfig
 
 
@@ -112,6 +112,15 @@ class CapsWriterClientTest(unittest.TestCase):
     def test_wrong_sample_rate_rejected(self) -> None:
         with self.assertRaises(ValueError):
             CapsWriterASR(CapsWriterConfig(), timeout=1.0).transcribe(np.zeros(100, dtype=np.float32), sample_rate=48000)
+
+    def test_simplify_chinese_converts_traditional(self) -> None:
+        converted = simplify_chinese("開放時間：早上九點至下午五點。")
+        if converted == "開放時間：早上九點至下午五點。":
+            self.skipTest("未找到 CapsWriter 自带的 zhconv 词表")
+        self.assertIn("开放时间", converted)
+        self.assertNotIn("開", converted)
+        # 本来就是简体的文本保持不变
+        self.assertEqual(simplify_chinese("今天天气不错。"), "今天天气不错。")
 
 
 if __name__ == "__main__":

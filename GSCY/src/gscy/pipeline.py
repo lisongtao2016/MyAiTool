@@ -5,15 +5,18 @@ from __future__ import annotations
 import logging
 import queue
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
 
 from .asr_capswriter import CapsWriterASR
 from .asr_sensevoice import SenseVoiceASR
-from .audio import AudioInput, AudioPlayer, pick_input_device
+from .audio import AudioInput, AudioPlayer, DeviceInfo, pick_input_device
 from .config import AppConfig
+from .session import SessionRecorder
 from .translate import JA_TO_ZH, ZH_TO_JA, Translator, build_translator
 from .tts import TTS
 from .vad import VadSegmenter
@@ -23,6 +26,13 @@ logger = logging.getLogger(__name__)
 DIR_ZH = "zh"  # 中文说话人 -> 日语
 DIR_JA = "ja"  # 日语说话人 -> 中文
 
+# 实时状态阶段（Event.kind == "state"，Event.text 为下面之一），供界面打标记
+PHASE_LISTENING = "listening"  # 等待说话
+PHASE_ASR = "asr"  # AI 识别中
+PHASE_MT = "mt"  # 翻译中
+PHASE_TTS = "tts"  # 语音合成中
+PHASE_PLAY = "play"  # 正在播报声音
+
 # 方向 -> (翻译源语言, 输出语言)
 _DIR_LANG = {
     DIR_ZH: (ZH_TO_JA, "ja"),
@@ -30,11 +40,22 @@ _DIR_LANG = {
 }
 
 
+def active_directions(mode: str) -> tuple[str, ...]:
+    """翻译方向模式 -> 实际需要运行的翻译方向（见 config.DIRECTION_MODES）。"""
+    if mode == "zh2ja":
+        return (DIR_ZH,)
+    if mode == "ja2zh":
+        return (DIR_JA,)
+    if mode == "both":
+        return (DIR_ZH, DIR_JA)
+    raise ValueError(f"未知翻译方向模式: {mode!r}")
+
+
 @dataclass(frozen=True)
 class Event:
     """传给界面的识别/翻译/错误事件。"""
 
-    kind: str  # asr | mt | error | info
+    kind: str  # asr | mt | interim | error | info | state（state 的 text 是 PHASE_* 之一）
     direction: str  # zh | ja
     text: str
 
@@ -45,9 +66,18 @@ EventHandler = Callable[[Event], None]
 class Interpreter:
     """双路同声传译：每路 采集线程 -> 识别/翻译线程，互不阻塞。"""
 
-    def __init__(self, cfg: AppConfig, on_event: EventHandler | None = None):
+    def __init__(
+        self,
+        cfg: AppConfig,
+        on_event: EventHandler | None = None,
+        record_dir: str | Path | None = None,
+    ):
         self.cfg = cfg
         self._on_event = on_event or (lambda e: None)
+        # 录音目录：给了就把采集到的音频写成 WAV 存到该目录（见 session.SessionRecorder）
+        self.record_dir: Path | None = Path(record_dir) if record_dir else None
+        self._recorder: SessionRecorder | None = None
+        self._record_warned = False
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
 
@@ -56,29 +86,47 @@ class Interpreter:
         self._translator: Translator | None = None
         self._capswriter: CapsWriterASR | None = None
         self._sensevoice: SenseVoiceASR | None = None
+        # 中文“边说边出字”草稿识别（本地 SenseVoice，language=zh）
+        self._interim_asr: SenseVoiceASR | None = None
         self._inputs: list[AudioInput] = []
         self._segment_queues: dict[str, queue.Queue] = {DIR_ZH: queue.Queue(), DIR_JA: queue.Queue()}
+        # 正在播报（已入队但还没播完）的方向
+        self._playing: set[str] = set()
 
     # ------------------------------------------------------------------ 生命周期
     def start(self) -> None:
         """加载模型、启动线程；模型或依赖缺失时抛异常。"""
         cfg = self.cfg
+        active = active_directions(cfg.direction)
+        main_dir = active[0]
         self._stop.clear()
-        self._emit("info", DIR_ZH, "正在加载翻译引擎…")
+        self._recorder = None
+        self._record_warned = False
+        self._emit("info", main_dir, "正在加载翻译引擎…")
         self._translator = build_translator(cfg.mt)
         check = getattr(self._translator, "check", None)
         if check:
             check()
         # 预热：首次调用 Ollama 需要把模型载入显存（可能 1~2 分钟），提前做掉
         if cfg.mt.engine.lower() == "ollama":
-            self._emit("info", DIR_ZH, "正在预热翻译模型（首次约 1~2 分钟）…")
+            self._emit("info", main_dir, "正在预热翻译模型（首次约 1~2 分钟）…")
             try:
                 self._translator.translate("你好", ZH_TO_JA)
             except Exception as exc:
                 logger.warning("翻译模型预热失败: %s", exc)
 
-        self._capswriter = CapsWriterASR(cfg.capswriter)
-        self._sensevoice = SenseVoiceASR(cfg.sensevoice, cfg.resolve(cfg.sensevoice.model_dir))
+        # 只加载当前方向需要的 ASR：zh2ja 用 CapsWriter，ja2zh 用 SenseVoice
+        if DIR_ZH in active:
+            self._capswriter = CapsWriterASR(cfg.capswriter)
+        if DIR_JA in active:
+            self._sensevoice = SenseVoiceASR(cfg.sensevoice, cfg.resolve(cfg.sensevoice.model_dir))
+        # 中文草稿识别：CapsWriter 要整句断句后才出结果，说话过程中先用本地 SenseVoice（约 60ms/句）
+        # 刷出临时原文，像豆包语音输入一样“边说边出字”；只用于界面预览，不写 SRT。
+        if DIR_ZH in active and cfg.sensevoice.interim:
+            self._interim_asr = SenseVoiceASR(
+                replace(cfg.sensevoice, language="zh"),
+                cfg.resolve(cfg.sensevoice.model_dir),
+            )
 
         if cfg.tts.engine.lower() == "kokoro":
             self._tts = TTS(
@@ -94,56 +142,63 @@ class Interpreter:
             self._player.start()
 
         vad_model = cfg.resolve(cfg.vad.model)
-        zh_dev = pick_input_device(cfg.audio.zh_input)
-        ja_dev = pick_input_device(cfg.audio.ja_input)
+        spec_of = {DIR_ZH: cfg.audio.zh_input, DIR_JA: cfg.audio.ja_input}
+        devices: dict[int, DeviceInfo] = {}
+        spec_by_index: dict[int, str] = {}
+        dirs_by_index: dict[int, list[str]] = {}
+        for direction in active:
+            spec = spec_of[direction]
+            dev = pick_input_device(spec)
+            logger.info("方向 %s 输入设备: %s", direction, dev.label)
+            dirs_by_index.setdefault(dev.index, []).append(direction)
+            devices[dev.index] = dev
+            spec_by_index[dev.index] = spec
+
+        # 录音：每条采集流写一个 WAV（一路 -> audio.wav，两路 -> audio_zh.wav / audio_ja.wav）
+        stream_names = ["shared" if len(dirs) > 1 else dirs[0] for dirs in dirs_by_index.values()]
+        if self.record_dir is not None:
+            try:
+                self._recorder = SessionRecorder(self.record_dir, cfg.sample_rate, stream_names)
+            except Exception as exc:
+                logger.exception("初始化录音失败")
+                self._emit("error", main_dir, f"录音初始化失败（不影响同传）: {exc}")
+                self._recorder = None
+
         self._threads = []
-        if zh_dev.index == ja_dev.index:
-            # 两路指向同一个输入设备：只开一条采集流，分发给两个方向的 VAD
-            # （WDM-KS 等驱动不允许同一设备同时打开两条输入流）
-            logger.info("两路共用输入设备: %s", zh_dev.label)
-            shared = AudioInput(cfg.audio.zh_input, target_sr=cfg.sample_rate, device=zh_dev)
-            self._inputs = [shared]
-            shared.start()
+        self._inputs = []
+        for index, dirs in dirs_by_index.items():
+            dev = devices[index]
+            if len(dirs) > 1:
+                # 两路指向同一个输入设备：只开一条采集流，分发给两个方向的 VAD
+                # （WDM-KS 等驱动不允许同一设备同时打开两条输入流）
+                logger.info("两路共用输入设备: %s", dev.label)
+            audio_in = AudioInput(spec_by_index[index], target_sr=cfg.sample_rate, device=dev)
+            self._inputs.append(audio_in)
+            audio_in.start()
+            stream_name = "shared" if len(dirs) > 1 else dirs[0]
+            name = "capture-shared" if len(dirs) > 1 else f"capture-{dirs[0]}"
             self._threads.append(
                 threading.Thread(
                     target=self._capture_loop,
-                    args=([(DIR_ZH, vad_model), (DIR_JA, vad_model)], shared),
-                    name="capture-shared",
-                    daemon=True,
-                )
-            )
-        else:
-            zh_input = AudioInput(cfg.audio.zh_input, target_sr=cfg.sample_rate, device=zh_dev)
-            ja_input = AudioInput(cfg.audio.ja_input, target_sr=cfg.sample_rate, device=ja_dev)
-            self._inputs = [zh_input, ja_input]
-            for item in self._inputs:
-                item.start()
-            self._threads.append(
-                threading.Thread(
-                    target=self._capture_loop,
-                    args=([(DIR_ZH, vad_model)], zh_input),
-                    name="capture-zh",
-                    daemon=True,
-                )
-            )
-            self._threads.append(
-                threading.Thread(
-                    target=self._capture_loop,
-                    args=([(DIR_JA, vad_model)], ja_input),
-                    name="capture-ja",
+                    args=([(d, vad_model) for d in dirs], audio_in, stream_name),
+                    name=name,
                     daemon=True,
                 )
             )
         self._threads += [
-            threading.Thread(target=self._work_loop, args=(DIR_ZH,), name="work-zh", daemon=True),
-            threading.Thread(target=self._work_loop, args=(DIR_JA,), name="work-ja", daemon=True),
+            threading.Thread(target=self._work_loop, args=(d,), name=f"work-{d}", daemon=True)
+            for d in active
         ]
+        self._threads.append(threading.Thread(target=self._state_loop, name="state-loop", daemon=True))
         for t in self._threads:
             t.start()
-        self._emit("info", DIR_ZH, "已开始监听，直接说话即可")
+        self._emit("info", main_dir, "已开始监听，直接说话即可")
+        for direction in active:
+            self._state(direction, PHASE_LISTENING)
 
     def stop(self) -> None:
         self._stop.set()
+        self._playing.clear()
         for item in self._inputs:
             item.stop()
         for q in self._segment_queues.values():
@@ -151,6 +206,8 @@ class Interpreter:
         for t in self._threads:
             t.join(timeout=3.0)
         self._threads = []
+        if self._recorder is not None:
+            self._recorder.close()
         if self._player is not None:
             self._player.stop()
             self._player = None
@@ -161,10 +218,28 @@ class Interpreter:
         if close:
             close()
         self._translator = None
+        self._capswriter = None
+        self._sensevoice = None
+        self._interim_asr = None
 
     @property
     def running(self) -> bool:
         return any(t.is_alive() for t in self._threads)
+
+    @property
+    def session_t0(self) -> float | None:
+        """录音时间轴 0 点（monotonic 秒）；没开录音时为 None。"""
+        return self._recorder.started_at if self._recorder is not None else None
+
+    @property
+    def recorded_files(self) -> list[str]:
+        """本次录音写出的文件名（相对 record_dir，如 audio.wav）。"""
+        return self._recorder.audio_files if self._recorder is not None else []
+
+    @property
+    def recording_duration(self) -> float:
+        """已录制的音频时长（秒）。"""
+        return self._recorder.duration if self._recorder is not None else 0.0
 
     def set_playback(self, enabled: bool) -> None:
         if self._player is not None:
@@ -179,10 +254,27 @@ class Interpreter:
         except Exception as exc:  # pragma: no cover - 界面回调异常不影响管线
             logger.warning("事件回调异常: %s", exc)
 
-    def _capture_loop(self, targets: list[tuple[str, object]], audio_input: AudioInput) -> None:
-        """读取采集队列 -> VAD 断句 -> 把整句放入各方向的识别队列。
+    def _state(self, direction: str, phase: str) -> None:
+        self._emit("state", direction, phase)
+
+    def _state_loop(self) -> None:
+        """播报队列排空后，把该方向的状态从“播报中”切回“监听中”。"""
+        while not self._stop.is_set():
+            if self._playing:
+                player = self._player
+                if player is None or not player.busy:
+                    for direction in list(self._playing):
+                        self._playing.discard(direction)
+                        self._state(direction, PHASE_LISTENING)
+            time.sleep(0.1)
+
+    def _capture_loop(
+        self, targets: list[tuple[str, object]], audio_input: AudioInput, stream_name: str = ""
+    ) -> None:
+        """读取采集队列 -> 写入录音（若开启）-> VAD 断句 -> 把整句放入各方向的识别队列。
 
         targets 为 [(方向, VAD 模型路径), ...]，通常只有一个；两路共用设备时有两个。
+        stream_name 是录音里这条采集流的名字（zh / ja / shared）。
         """
         segmenters: list[tuple[str, VadSegmenter, queue.Queue]] = []
         for direction, vad_model in targets:
@@ -195,25 +287,72 @@ class Interpreter:
             segmenters.append((direction, segmenter, self._segment_queues[direction]))
         if not segmenters:
             return
+        interval = max(0.0, float(self.cfg.sensevoice.interim_interval))
+        max_tail = int(self.cfg.sample_rate * 8)
+        last_interim = {direction: float("-inf") for direction, _, _ in segmenters}
         while not self._stop.is_set():
             try:
                 block = audio_input.queue.get(timeout=0.3)
             except queue.Empty:
                 continue
+            if self._recorder is not None and stream_name:
+                try:
+                    self._recorder.write(stream_name, block)
+                except Exception as exc:  # 录音失败不影响同传
+                    if not self._record_warned:
+                        self._record_warned = True
+                        logger.exception("写入录音文件失败: %s", exc)
             for direction, segmenter, out_q in segmenters:
                 try:
-                    for segment in segmenter.accept(block):
-                        out_q.put(segment)
+                    segments = segmenter.accept(block)
                 except Exception as exc:  # pragma: no cover
                     logger.exception("VAD 处理失败")
                     self._emit("error", direction, f"VAD 处理失败: {exc}")
                     segmenter.reset()
+                    continue
+                for segment in segments:
+                    out_q.put(segment)
+                    if self._interim_asr is not None and direction == DIR_ZH:
+                        # 这句已断句定稿：先清掉“边说边出字”的草稿，等正式识别结果
+                        last_interim[direction] = time.monotonic()
+                        self._emit("interim", direction, "")
+                self._emit_interim(direction, segmenter, last_interim, interval, max_tail)
         for _direction, segmenter, out_q in segmenters:
             try:
                 for segment in segmenter.flush():
                     out_q.put(segment)
             except Exception:  # pragma: no cover
                 pass
+
+    def _emit_interim(
+        self,
+        direction: str,
+        segmenter: VadSegmenter,
+        last_interim: dict[str, float],
+        interval: float,
+        max_tail: int,
+    ) -> None:
+        """说话过程中周期性识别“正在说的话”，发 interim 事件给界面先灰字显示。"""
+        asr = self._interim_asr
+        if asr is None or direction != DIR_ZH:
+            return
+        now = time.monotonic()
+        if now - last_interim[direction] < interval:
+            return
+        getter = getattr(segmenter, "current_speech", None)
+        speech = getter() if getter is not None else None
+        if speech is None or speech.size < int(0.3 * self.cfg.sample_rate):
+            return
+        last_interim[direction] = now
+        if speech.size > max_tail:
+            speech = speech[-max_tail:]
+        try:
+            text = " ".join(asr.transcribe(speech, self.cfg.sample_rate).split())
+        except Exception as exc:  # pragma: no cover - 草稿失败不影响正式识别
+            logger.debug("草稿识别失败: %s", exc)
+            return
+        if text:
+            self._emit("interim", direction, text)
 
     def _work_loop(self, direction: str) -> None:
         in_q = self._segment_queues[direction]
@@ -228,36 +367,49 @@ class Interpreter:
 
     def _process_segment(self, direction: str, segment: np.ndarray) -> None:
         source_lang, target_lang = _DIR_LANG[direction]
+        self._state(direction, PHASE_ASR)
         try:
             text = self._transcribe(direction, segment)
         except Exception as exc:
             logger.exception("ASR 失败")
             self._emit("error", direction, f"识别失败: {exc}")
+            self._state(direction, PHASE_LISTENING)
             return
         text = " ".join(text.split())
         if not text:
+            self._state(direction, PHASE_LISTENING)
             return
         self._emit("asr", direction, text)
 
+        self._state(direction, PHASE_MT)
         try:
             translated = self._translator.translate(text, source_lang) if self._translator else ""
         except Exception as exc:
             logger.exception("翻译失败")
             self._emit("error", direction, f"翻译失败: {exc}")
+            self._state(direction, PHASE_LISTENING)
             return
         translated = " ".join(translated.split())
         if not translated:
+            self._state(direction, PHASE_LISTENING)
             return
         self._emit("mt", direction, translated)
 
         if self._tts is None or self._player is None or not self._player.enabled:
+            self._state(direction, PHASE_LISTENING)
             return
+        self._state(direction, PHASE_TTS)
         try:
             samples, sr = self._tts.synthesize(translated, target_lang)
+            self._playing.add(direction)
             self._player.enqueue(samples, sr)
         except Exception as exc:
             logger.exception("TTS 失败")
+            self._playing.discard(direction)
             self._emit("error", direction, f"语音合成失败: {exc}")
+            self._state(direction, PHASE_LISTENING)
+            return
+        self._state(direction, PHASE_PLAY)
 
     def _transcribe(self, direction: str, segment: np.ndarray) -> str:
         if direction == DIR_ZH:

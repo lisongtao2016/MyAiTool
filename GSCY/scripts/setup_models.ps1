@@ -3,7 +3,9 @@
     整理 download_models.ps1 解压出来的目录：
       vendor/.caps-zip          -> vendor/CapsWriter-Offline
       vendor/.capswriter-model  -> vendor/CapsWriter-Offline/models/SenseVoice-Small
-    并修正 CapsWriter 的 config_server.py（model_type = 'sensevoice'）。
+      vendor/.qwen-asr-q5|q4    -> vendor/CapsWriter-Offline/models/Qwen3-ASR
+      vendor/.fun-asr-nano      -> vendor/CapsWriter-Offline/models/Fun-ASR-Nano
+    并补全 CapsWriter 的 config_server.py（model_type 缺失/非法时写 sensevoice；已是合法引擎则保留）。
 .EXAMPLE
     pwsh -File scripts\setup_models.ps1
 #>
@@ -71,14 +73,38 @@ if (Test-Path -LiteralPath $capsModel) {
     Write-Host "[整理] CapsWriter 模型 -> $target" -ForegroundColor Cyan
 }
 
+# ---- 可选 ASR 引擎模型（-Only qwen3-asr-q5 / qwen3-asr-q4 / fun-asr-nano 下载）----
+foreach ($pair in @(
+    @{ Stage = 'vendor\.qwen-asr-q5';  Target = 'models\Qwen3-ASR' },
+    @{ Stage = 'vendor\.qwen-asr-q4';  Target = 'models\Qwen3-ASR' },
+    @{ Stage = 'vendor\.fun-asr-nano'; Target = 'models\Fun-ASR-Nano' }
+)) {
+    $stage = Join-Path $Root $pair.Stage
+    if (-not (Test-Path -LiteralPath $stage)) { continue }
+    $target = Join-Path $ServerDir $pair.Target
+    $entries = @(Get-ChildItem -LiteralPath $stage -Force)
+    if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) {
+        Move-Children -From $entries[0].FullName -To $stage
+        Remove-Item -LiteralPath $entries[0].FullName -Recurse -Force
+    }
+    Move-Children -From $stage -To $target
+    Remove-Item -LiteralPath $stage -Recurse -Force
+    Write-Host "[整理] CapsWriter 引擎模型 -> $target" -ForegroundColor Cyan
+}
+
 # ---- 修正 config_server.py 的 model_type ----
+# 默认写 sensevoice；若当前已是合法引擎（如 qwen_asr / fun_asr_nano），保留不动（由 config.toml 的 [capswriter].model_type 决定）
 $cfgFile = Join-Path $ServerDir 'config_server.py'
 if (Test-Path -LiteralPath $cfgFile) {
     $text = Get-Content -LiteralPath $cfgFile -Raw -Encoding utf8
-    $new = [regex]::Replace($text, "(?m)^(\s*model_type\s*=\s*)['""][^'""]+['""]", "`$1'sensevoice'", 1)
-    if ($new -ne $text) {
-        Set-Content -LiteralPath $cfgFile -Value $new -Encoding utf8 -NoNewline
-        Write-Host '[整理] config_server.py: model_type = sensevoice' -ForegroundColor Cyan
+    $m = [regex]::Match($text, "(?m)^\s*model_type\s*=\s*['""]([^'""]+)['""]")
+    $current = if ($m.Success) { $m.Groups[1].Value } else { '' }
+    if ($current -notin @('sensevoice', 'qwen_asr', 'fun_asr_nano', 'paraformer')) {
+        $new = [regex]::Replace($text, "(?m)^(\s*model_type\s*=\s*)['""][^'""]+['""]", "`$1'sensevoice'", 1)
+        if ($new -ne $text) {
+            Set-Content -LiteralPath $cfgFile -Value $new -Encoding utf8 -NoNewline
+            Write-Host '[整理] config_server.py: model_type = sensevoice' -ForegroundColor Cyan
+        }
     }
 } else {
     Write-Host "[警告] 未找到 $cfgFile" -ForegroundColor Yellow

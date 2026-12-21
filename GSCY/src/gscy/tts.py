@@ -27,6 +27,27 @@ def _collect_files(model_dir: Path, pattern: str) -> str:
     return ",".join(str(p) for p in files)
 
 
+# 音色性别 -> 音色 ID（可在 config.toml 的 [tts] zh_gender / ja_gender 里选 female / male）
+# 中文 Kokoro（kokoro-multi-lang-v1_1，103 个说话人）：sid 3~57 是 zf_* 女声，58~102 是 zm_* 男声
+KOKORO_ZH_VOICES = {
+    "female": 47,  # zf_083
+    "male": 58,    # zm_009
+}
+# 日语 Supertonic 3（10 个说话人）：voice.bin 顺序 F1~F5(0~4)、M1~M5(5~9)
+SUPERTONIC_JA_VOICES = {
+    "female": 0,   # F1
+    "male": 5,     # M1
+}
+
+
+def voice_id_for(lang: str, gender: str) -> int:
+    """按语言和性别（female / male）返回音色 ID；未知性别回退女声。"""
+    if lang not in ("zh", "ja"):
+        raise ValueError(f"不支持的语言: {lang}")
+    table = KOKORO_ZH_VOICES if lang == "zh" else SUPERTONIC_JA_VOICES
+    return table.get(str(gender).strip().lower(), table["female"])
+
+
 class TTS:
     """按语言惰性加载对应引擎并合成音频。
 
@@ -138,7 +159,8 @@ class TTS:
             return np.zeros(0, dtype=np.float32), 24000
         with self._lock:
             engine = self._get_engine(lang)
-            sid = int(self.cfg.zh_voice if lang == "zh" else self.cfg.ja_voice)
+            gender = self.cfg.zh_gender if lang == "zh" else self.cfg.ja_gender
+            sid = voice_id_for(lang, gender)
             if sid >= engine.num_speakers:
                 logger.warning("音色 %d 超出范围（共 %d 个），改用 0", sid, engine.num_speakers)
                 sid = 0

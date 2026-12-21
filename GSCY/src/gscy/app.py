@@ -11,8 +11,8 @@ from pathlib import Path
 
 from .audio import list_input_devices, list_output_devices
 from .capswriter_server import CapsWriterServerLauncher
-from .config import AppConfig, load_config
-from .pipeline import DIR_JA, DIR_ZH, Event, Interpreter
+from .config import PROFILE_LEVELS, PROFILES, AppConfig, apply_profile, load_config
+from .pipeline import DIR_JA, DIR_ZH, Event, Interpreter, active_directions
 
 logger = logging.getLogger("gscy")
 
@@ -23,8 +23,9 @@ def setup_logging(log_dir: Path, verbose: bool = False) -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     handlers: list[logging.Handler] = [
         logging.FileHandler(log_dir / "gscy.log", encoding="utf-8"),
-        logging.StreamHandler(sys.stderr),
     ]
+    if sys.stderr is not None:  # pythonw 下没有 stderr
+        handlers.append(logging.StreamHandler(sys.stderr))
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -46,6 +47,10 @@ def cmd_devices(_: argparse.Namespace) -> int:
 
 def cmd_selftest(args: argparse.Namespace) -> int:
     cfg: AppConfig = load_config(args.config)
+    if getattr(args, "profile", None):
+        apply_profile(cfg, args.profile)
+    preset = PROFILES[cfg.profile]
+    print(f"[信息] 性能档位 {preset.describe()}")
     ok = True
 
     def report(name: str, good: bool, detail: str = "") -> None:
@@ -98,7 +103,13 @@ def cmd_selftest(args: argparse.Namespace) -> int:
 
     launcher = CapsWriterServerLauncher(cfg.capswriter, cfg.resolve(cfg.log_dir))
     if launcher.is_running():
-        report("CapsWriter 服务端", True, cfg.capswriter.url)
+        from .capswriter_server import read_server_model
+
+        actual = read_server_model(launcher.server_dir)
+        detail = f"{cfg.capswriter.url}（引擎 {actual or cfg.capswriter.model_type}"
+        if actual and actual != cfg.capswriter.model_type:
+            detail += f"，配置要求 {cfg.capswriter.model_type}，启动时会自动重启服务端"
+        report("CapsWriter 服务端", True, detail + "）")
     else:
         from .capswriter_server import find_server_entry
 
@@ -118,19 +129,26 @@ def cmd_selftest(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
+    if getattr(args, "profile", None):
+        apply_profile(cfg, args.profile)
     setup_logging(cfg.resolve(cfg.log_dir), verbose=args.verbose)
+    if getattr(args, "direction", None):
+        cfg.direction = args.direction
     if args.no_playback:
         cfg.tts.playback = False
     if args.no_tts:
         cfg.tts.engine = "none"
         cfg.tts.playback = False
 
-    launcher = CapsWriterServerLauncher(cfg.capswriter, cfg.resolve(cfg.log_dir))
-    try:
-        launcher.ensure_running()
-    except Exception as exc:
-        print(f"启动失败: {exc}", file=sys.stderr)
-        return 1
+    # 只有中文方向（CapsWriter）才需要 CapsWriter 服务端
+    launcher: CapsWriterServerLauncher | None = None
+    if DIR_ZH in active_directions(cfg.direction):
+        launcher = CapsWriterServerLauncher(cfg.capswriter, cfg.resolve(cfg.log_dir))
+        try:
+            launcher.ensure_running()
+        except Exception as exc:
+            print(f"启动失败: {exc}", file=sys.stderr)
+            return 1
 
     def on_event(ev: Event) -> None:
         label = _DIR_LABEL.get(ev.direction, ev.direction)
@@ -138,6 +156,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"[{label}] 原文: {ev.text}", flush=True)
         elif ev.kind == "mt":
             print(f"[{label}] 译文: {ev.text}", flush=True)
+        elif ev.kind == "interim":
+            return  # “边说边出字”草稿只给字幕窗用，终端模式不打印避免刷屏
         elif ev.kind == "error":
             print(f"[{label}] 错误: {ev.text}", file=sys.stderr, flush=True)
         else:
@@ -149,7 +169,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     except Exception as exc:
         logger.exception("管线启动失败")
         print(f"启动失败: {exc}", file=sys.stderr)
-        launcher.stop_if_started()
+        if launcher is not None:
+            launcher.stop_if_started()
         return 1
 
     print("同声传译运行中，按 Ctrl+C 退出。", flush=True)
@@ -162,8 +183,27 @@ def cmd_run(args: argparse.Namespace) -> int:
         print("\n正在退出…", flush=True)
     finally:
         interpreter.stop()
-        launcher.stop_if_started()
+        if launcher is not None:
+            launcher.stop_if_started()
     return 0
+
+
+def cmd_gui(args: argparse.Namespace) -> int:
+    from .gui import run_gui
+
+    cfg = load_config(args.config)
+    setup_logging(cfg.resolve(cfg.log_dir), verbose=args.verbose)
+    try:
+        return run_gui(
+            cfg_path=args.config,
+            no_tts=args.no_tts,
+            no_playback=args.no_playback,
+            direction=getattr(args, "direction", None),
+            profile=getattr(args, "profile", None),
+        )
+    except Exception:
+        logger.exception("图形界面异常退出")
+        raise
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -172,13 +212,37 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("devices", help="列出音频设备").set_defaults(func=cmd_devices)
-    sub.add_parser("selftest", help="检查模型/引擎/设备是否就绪").set_defaults(func=cmd_selftest)
+    p_self = sub.add_parser("selftest", help="检查模型/引擎/设备是否就绪")
+    p_self.add_argument(
+        "--profile", choices=PROFILE_LEVELS, help="按指定性能档位检查（默认读 config.toml）"
+    )
+    p_self.set_defaults(func=cmd_selftest)
 
-    p_run = sub.add_parser("run", help="开始同声传译")
+    profile_help = "性能档位：high=高配 / mid=中配 / low=低配（默认读 config.toml 的 [general] profile）"
+
+    p_run = sub.add_parser("run", help="开始同声传译（终端模式）")
     p_run.add_argument("--no-tts", action="store_true", help="只做识别+翻译，不合成语音")
     p_run.add_argument("--no-playback", action="store_true", help="合成但不播放")
+    p_run.add_argument(
+        "--direction",
+        choices=("zh2ja", "ja2zh", "both"),
+        help="翻译方向：zh2ja=我说中文播日语；ja2zh=输入日语播中文；both=双向（默认读配置）",
+    )
+    p_run.add_argument("--profile", choices=PROFILE_LEVELS, help=profile_help)
     p_run.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
     p_run.set_defaults(func=cmd_run)
+
+    p_gui = sub.add_parser("gui", help="打开图形界面（选择麦克风/音源后开始）")
+    p_gui.add_argument("--no-tts", action="store_true", help="默认不合成语音")
+    p_gui.add_argument("--no-playback", action="store_true", help="默认不播放")
+    p_gui.add_argument(
+        "--direction",
+        choices=("zh2ja", "ja2zh", "both"),
+        help="初始翻译方向（默认读配置）",
+    )
+    p_gui.add_argument("--profile", choices=PROFILE_LEVELS, help=profile_help)
+    p_gui.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
+    p_gui.set_defaults(func=cmd_gui)
     return parser
 
 

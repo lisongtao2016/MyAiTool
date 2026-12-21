@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 import httpx
 
@@ -80,7 +81,8 @@ class OllamaTranslator:
         if model not in names and f"{model}:latest" not in names:
             raise RuntimeError(
                 f"Ollama 中没有模型 “{model}”。已安装: {sorted(names)}；"
-                f"请先执行 ollama pull {model} 或在 config.toml 中修改 mt.ollama.model"
+                f"请先执行 ollama pull {model}（或 pwsh -File scripts\\pull_models.ps1）"
+                f"，或在 config.toml 中修改 [general] profile / mt.ollama.model"
             )
 
     def translate(self, text: str, source_lang: str) -> str:
@@ -166,3 +168,87 @@ def build_translator(cfg: MTConfig) -> Translator:
     if engine == "echo":
         return EchoTranslator()
     raise ValueError(f"未知翻译引擎: {cfg.engine}（可选 ollama / openai / echo）")
+
+
+def ollama_models(cfg: OllamaConfig) -> list[tuple[str, int]] | None:
+    """查询 Ollama 已安装的模型 [(模型名, 字节大小), ...]（按大小升序）；连不上时返回 None。"""
+    base_url = cfg.host.rstrip("/")
+    try:
+        with httpx.Client(timeout=3.0, trust_env=False) as client:
+            resp = client.get(f"{base_url}/api/tags")
+            resp.raise_for_status()
+            models = resp.json().get("models", [])
+    except (httpx.HTTPError, ValueError):
+        return None
+    result: list[tuple[str, int]] = []
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            size = int(m.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        result.append((name, size))
+    result.sort(key=lambda item: (item[1], item[0]))
+    return result
+
+
+def installed_ollama_models(cfg: OllamaConfig) -> set[str] | None:
+    """查询 Ollama 已安装的模型名；连不上 Ollama 时返回 None。"""
+    models = ollama_models(cfg)
+    return None if models is None else {name for name, _size in models}
+
+
+def ollama_model_ready(cfg: OllamaConfig) -> bool | None:
+    """Ollama 里是否已有 cfg.model；None 表示连不上 Ollama。"""
+    names = installed_ollama_models(cfg)
+    if names is None:
+        return None
+    return cfg.model in names or f"{cfg.model}:latest" in names
+
+
+def pull_ollama_model(
+    cfg: OllamaConfig, on_progress: Callable[[str], None] | None = None
+) -> None:
+    """调用 Ollama /api/pull 下载模型（流式），进度按每 10% 或阶段变化回调一次。"""
+
+    def report(text: str) -> None:
+        if on_progress is not None:
+            on_progress(text)
+
+    base_url = cfg.host.rstrip("/")
+    last_bucket = -1
+    last_status = ""
+    timeout = httpx.Timeout(connect=10.0, read=None, write=None, pool=10.0)
+    try:
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
+            with client.stream(
+                "POST", f"{base_url}/api/pull", json={"model": cfg.model, "stream": True}
+            ) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                    except ValueError:
+                        continue
+                    if data.get("error"):
+                        raise RuntimeError(f"Ollama 下载模型失败: {data['error']}")
+                    status = str(data.get("status") or "")
+                    total = int(data.get("total") or 0)
+                    completed = int(data.get("completed") or 0)
+                    if total > 0:
+                        bucket = min(100, completed * 100 // total) // 10
+                        if bucket != last_bucket:
+                            last_bucket = bucket
+                            report(f"下载 {cfg.model}: {min(100, completed * 100 // total)}%")
+                    elif status and status != last_status:
+                        last_status = status
+                        report(f"下载 {cfg.model}: {status}")
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"下载 Ollama 模型 {cfg.model} 失败: {exc}") from exc
+    report(f"模型 {cfg.model} 下载完成")

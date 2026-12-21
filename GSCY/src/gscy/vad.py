@@ -73,6 +73,19 @@ class VadSegmenter:
         self._vad.flush()
         return self._drain()
 
+    def current_speech(self) -> np.ndarray | None:
+        """VAD 认为正在说话时，返回当前这句已经采集到的音频（拷贝）；否则返回 None。
+
+        用于“边说边出字”的草稿识别：句子还没结束也能先拿一段识别临时原文。
+        """
+        try:
+            if not self._vad.is_speech_detected():
+                return None
+            arr = _segment_to_array(self._vad.current_segment)
+        except Exception:  # pragma: no cover - 兼容不同版本 sherpa-onnx
+            return None
+        return arr if arr.size > 0 else None
+
     def _drain(self) -> list[np.ndarray]:
         out: list[np.ndarray] = []
         while not self._vad.empty():
