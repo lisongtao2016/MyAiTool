@@ -14,7 +14,7 @@ import numpy as np
 
 from .asr_capswriter import CapsWriterASR
 from .asr_sensevoice import SenseVoiceASR
-from .audio import AudioInput, AudioPlayer, DeviceInfo, pick_input_device
+from .audio import AudioInput, AudioPlayer, DeviceInfo, pick_input_device, same_output_endpoint
 from .config import AppConfig
 from .session import SessionRecorder
 from .translate import JA_TO_ZH, ZH_TO_JA, Translator, build_translator
@@ -128,13 +128,13 @@ class Interpreter:
                 cfg.resolve(cfg.sensevoice.model_dir),
             )
 
-        if cfg.tts.engine.lower() == "kokoro":
+        if cfg.tts.engine.lower() == "kokoro" and cfg.tts.playback:
             self._tts = TTS(
                 cfg.tts,
                 cfg.resolve(cfg.tts.zh_model_dir),
                 cfg.resolve(cfg.tts.ja_model_dir),
             )
-        elif cfg.tts.engine.lower() != "none":
+        elif cfg.tts.engine.lower() not in ("kokoro", "none"):
             raise ValueError(f"未知 TTS 引擎: {cfg.tts.engine}（可选 kokoro / none）")
 
         if cfg.tts.playback:
@@ -172,7 +172,21 @@ class Interpreter:
                 # 两路指向同一个输入设备：只开一条采集流，分发给两个方向的 VAD
                 # （WDM-KS 等驱动不允许同一设备同时打开两条输入流）
                 logger.info("两路共用输入设备: %s", dev.label)
-            audio_in = AudioInput(spec_by_index[index], target_sr=cfg.sample_rate, device=dev)
+            # 回环输入且播报输出是同一个播放端点：本程序播报的 TTS 会被回环录到，
+            # 若不止住就会「播报 -> 录到 -> 识别 -> 翻译 -> 再播报」自激循环。
+            echo_ref = None
+            if dev.loopback_index is not None and self._player is not None:
+                player_dev = self._player.device
+                ref = self._player.echo_reference
+                if player_dev is not None and ref is not None and same_output_endpoint(player_dev.name, dev.name):
+                    echo_ref = ref
+                    logger.info("回环输入启用播报回声抵消: %s", dev.label)
+            audio_in = AudioInput(
+                spec_by_index[index],
+                target_sr=cfg.sample_rate,
+                device=dev,
+                echo_reference=echo_ref,
+            )
             self._inputs.append(audio_in)
             audio_in.start()
             stream_name = "shared" if len(dirs) > 1 else dirs[0]
@@ -246,6 +260,32 @@ class Interpreter:
             self._player.enabled = enabled
             if not enabled:
                 self._player.clear()
+
+    def set_tts_enabled(self, enabled: bool) -> None:
+        """运行中开关“合成语音 (TTS)”：关 = 立即停止播报；开 = 按需加载 TTS 与播放器。"""
+        self.cfg.tts.playback = enabled
+        if not enabled:
+            self.set_playback(False)
+            return
+        if self._tts is None and self.cfg.tts.engine.lower() == "kokoro":
+            self._tts = TTS(
+                self.cfg.tts,
+                self.cfg.resolve(self.cfg.tts.zh_model_dir),
+                self.cfg.resolve(self.cfg.tts.ja_model_dir),
+            )
+        if self._player is None:
+            self._player = AudioPlayer(self.cfg.audio.output)
+            self._player.start()
+        self._player.enabled = True
+
+    def set_direction_playback(
+        self, zh: bool | None = None, ja: bool | None = None
+    ) -> None:
+        """运行中切换“播报中文 / 播报日语”，下一句立即按新开关生效。"""
+        if zh is not None:
+            self.cfg.tts.play_zh = bool(zh)
+        if ja is not None:
+            self.cfg.tts.play_ja = bool(ja)
 
     # ------------------------------------------------------------------ 内部逻辑
     def _emit(self, kind: str, direction: str, text: str) -> None:
@@ -396,6 +436,10 @@ class Interpreter:
         self._emit("mt", direction, translated)
 
         if self._tts is None or self._player is None or not self._player.enabled:
+            self._state(direction, PHASE_LISTENING)
+            return
+        # 分方向播报开关：关掉某方向的播报后，该方向只显示字幕（不合成也不播报）
+        if not (self.cfg.tts.play_zh if target_lang == "zh" else self.cfg.tts.play_ja):
             self._state(direction, PHASE_LISTENING)
             return
         self._state(direction, PHASE_TTS)

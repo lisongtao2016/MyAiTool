@@ -13,7 +13,7 @@ from unittest import mock
 import numpy as np
 
 from gscy import pipeline as pipeline_mod
-from gscy.audio import DeviceInfo
+from gscy.audio import LOOPBACK_HOSTAPI, DeviceInfo, EchoReference
 from gscy.config import AppConfig
 from gscy.pipeline import DIR_JA, DIR_ZH, Event, Interpreter, active_directions
 from gscy.session import SessionRecorder
@@ -149,6 +149,29 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(events[-1].text, "listening")
         self.assertEqual(interp._tts.calls, [])  # type: ignore[attr-defined]
         self.assertEqual(player.items, [])
+
+    def test_playback_disabled_per_direction_keeps_subtitles(self) -> None:
+        """关闭“播报中文”时，日→中只出字幕（asr+mt）不合成不播报；中→日的日语播报不受影响。"""
+        interp, events = self._make()
+        interp.cfg.tts.play_zh = False
+        interp._sensevoice = DummyASR("こんにちは")  # type: ignore[assignment]
+        interp._translator = DummyTranslator()  # type: ignore[assignment]
+        interp._tts = DummyTTS()  # type: ignore[assignment]
+        player = DummyPlayer()
+        interp._player = player  # type: ignore[assignment]
+
+        interp._process_segment(DIR_JA, np.zeros(1600, dtype=np.float32))
+        self.assertEqual([e.kind for e in events if e.kind != "state"], ["asr", "mt"])
+        self.assertEqual(events[-1].kind, "state")
+        self.assertEqual(events[-1].text, "listening")
+        self.assertEqual(interp._tts.calls, [])  # type: ignore[attr-defined]
+        self.assertEqual(player.items, [])
+
+        # 中→日方向（播报日语）照常合成并播报
+        interp._capswriter = DummyASR("你好")  # type: ignore[assignment]
+        interp._process_segment(DIR_ZH, np.zeros(1600, dtype=np.float32))
+        self.assertEqual(interp._tts.calls, [("<zh>你好", "ja")])  # type: ignore[attr-defined]
+        self.assertEqual(len(player.items), 1)
 
     def test_no_tts_engine_still_emits_translation(self) -> None:
         interp, events = self._make()
@@ -379,7 +402,7 @@ class DirectionModeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             active_directions("nope")
 
-    def _start(self, direction: str) -> Interpreter:
+    def _start(self, direction: str, pick=None, ja_input: str = "") -> Interpreter:
         class FakeSegmenter:
             def __init__(self, *_args, **_kwargs) -> None:
                 pass
@@ -405,13 +428,15 @@ class DirectionModeTest(unittest.TestCase):
 
         cfg = AppConfig()
         cfg.direction = direction
+        cfg.audio.ja_input = ja_input
         cfg.mt.engine = "echo"
         cfg.tts.engine = "none"
         cfg.tts.playback = False
         interp = Interpreter(cfg)
         dev = DeviceInfo(3, "测试麦克风", "Windows WASAPI")
+        picker = pick if pick is not None else mock.Mock(return_value=dev)
         with mock.patch.object(pipeline_mod, "AudioInput", FakeInput), \
-                mock.patch.object(pipeline_mod, "pick_input_device", return_value=dev), \
+                mock.patch.object(pipeline_mod, "pick_input_device", side_effect=picker), \
                 mock.patch.object(pipeline_mod, "VadSegmenter", FakeSegmenter), \
                 mock.patch.object(pipeline_mod, "SenseVoiceASR", lambda *a, **k: DummyASR("ja")), \
                 mock.patch.object(pipeline_mod, "CapsWriterASR", lambda *a, **k: DummyASR("zh")):
@@ -443,6 +468,86 @@ class DirectionModeTest(unittest.TestCase):
         names = {t.name for t in interp._threads}
         self.assertEqual(names, {"capture-shared", "work-zh", "work-ja", "state-loop"})
         self.assertEqual(len(interp._inputs), 1)
+
+    def test_both_with_loopback_uses_two_independent_captures(self) -> None:
+        """双向模式：中文走麦克风、日语走系统声音回环时，各开一条采集流（不共用）。"""
+        mic = DeviceInfo(3, "测试麦克风", "Windows WASAPI")
+        loop = DeviceInfo(-14, "ASUS MG278", LOOPBACK_HOSTAPI, loopback_index=14)
+        interp = self._start(
+            "both",
+            pick=lambda spec: loop if "回环" in spec else mic,
+            ja_input=f"ASUS MG278@{LOOPBACK_HOSTAPI}",
+        )
+        names = {t.name for t in interp._threads}
+        self.assertEqual(
+            names,
+            {"capture-ja", "capture-zh", "work-ja", "work-zh", "state-loop"},
+        )
+        self.assertEqual(len(interp._inputs), 2)
+
+    def test_loopback_on_same_output_endpoint_gets_echo_reference(self) -> None:
+        """回环输入与播报输出是同一端点时，采集流应拿到播报参考信号用于回声抵消。"""
+
+        class FakePlayer:
+            instances: list["FakePlayer"] = []
+            device_name = "ASUS MG278 (2- NVIDIA High Definition Audio)"
+
+            def __init__(self, *_args, **_kwargs) -> None:
+                self.device = DeviceInfo(10, self.device_name, "Windows WASAPI")
+                self.echo_reference = EchoReference(48000)
+                self.enabled = True
+                self.busy = False
+                FakePlayer.instances.append(self)
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+            def enqueue(self, *_args, **_kwargs) -> None:
+                pass
+
+            def clear(self) -> None:
+                pass
+
+        created: list[dict] = []
+
+        class RecordingInput:
+            def __init__(self, *_args, **kwargs) -> None:
+                created.append(kwargs)
+                self.queue: queue.Queue[np.ndarray] = queue.Queue()
+
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+        mic = DeviceInfo(3, "测试麦克风", "Windows WASAPI")
+        loop = DeviceInfo(
+            -14, "ASUS MG278 (2- NVIDIA High Definition Audio)", LOOPBACK_HOSTAPI, loopback_index=14
+        )
+        cfg = AppConfig()
+        cfg.direction = "both"
+        cfg.audio.ja_input = f"ASUS MG278 (2- NVIDIA High Definition Audio)@{LOOPBACK_HOSTAPI}"
+        cfg.mt.engine = "echo"
+        cfg.tts.engine = "none"
+        cfg.tts.playback = True
+        interp = Interpreter(cfg)
+        with mock.patch.object(pipeline_mod, "AudioPlayer", FakePlayer), \
+                mock.patch.object(pipeline_mod, "AudioInput", RecordingInput), \
+                mock.patch.object(pipeline_mod, "pick_input_device", side_effect=lambda spec: loop if "回环" in spec else mic), \
+                mock.patch.object(pipeline_mod, "VadSegmenter", lambda *a, **k: mock.Mock(accept=lambda b: [], reset=lambda: None, flush=lambda: [], current_speech=lambda: None)), \
+                mock.patch.object(pipeline_mod, "SenseVoiceASR", lambda *a, **k: DummyASR("ja")), \
+                mock.patch.object(pipeline_mod, "CapsWriterASR", lambda *a, **k: DummyASR("zh")):
+            interp.start()
+        self.addCleanup(interp.stop)
+        player = FakePlayer.instances[-1]
+        refs = {i: kwargs.get("echo_reference") for i, kwargs in enumerate(created)}
+        self.assertEqual(len(created), 2)
+        self.assertIs(refs[0], None)  # 麦克风不做回声抵消
+        self.assertIs(refs[1], player.echo_reference)  # 回环同端点：注入参考信号
 
 
 if __name__ == "__main__":

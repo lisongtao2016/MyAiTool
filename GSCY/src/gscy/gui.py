@@ -286,7 +286,9 @@ class MainWindow:
         default_tts = not no_tts and self.cfg.tts.engine.lower() != "none"
         default_play = default_tts and self.cfg.tts.playback and not no_playback
         self._tts_var = tk.BooleanVar(value=default_tts)
-        self._play_var = tk.BooleanVar(value=default_play)
+        # 是否播放翻译后的译文语音：两个复选框分别控制中文（日→中）和日语（中→日）
+        self._play_zh_var = tk.BooleanVar(value=default_play and self.cfg.tts.play_zh)
+        self._play_ja_var = tk.BooleanVar(value=default_play and self.cfg.tts.play_ja)
         self._status_var = tk.StringVar(value="未启动")
         self._zh_var = tk.StringVar(value=DEFAULT_LABEL)
         self._ja_var = tk.StringVar(value=DEFAULT_LABEL)
@@ -393,11 +395,11 @@ class MainWindow:
             dev_box, textvariable=self._profile_hint_var, foreground="#666666"
         ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
-        # 音源：系统声音采集要选"立体声混音"类输入设备，见下方提示
+        # 音源：系统声音采集选带"[系统声音回环]"的项（WASAPI loopback），或"立体声混音"
         ttk.Label(
             dev_box,
-            text="提示：若要让程序听“电脑播放的声音”，先在 Windows 声音设置里启用“立体声混音”，\n"
-            "然后在上面的麦克风下拉框中选择它（设备列表中带“立体声混音 / Stereo Mix”的项）。",
+            text="提示：若要听“电脑播放的声音”（如网页日语视频），在“日语输入设备”里选择带\n"
+            "“[系统声音回环]”的项（直接录系统正在播放的声音）；也可启用/选择“立体声混音”。",
             foreground="#666666",
             justify="left",
         ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
@@ -409,8 +411,14 @@ class MainWindow:
             self.buttons_row, text="合成语音 (TTS)", variable=self._tts_var, command=self._on_tts_toggle
         )
         self.tts_check.pack(side="left")
-        self.play_check = ttk.Checkbutton(self.buttons_row, text="播报声音", variable=self._play_var)
-        self.play_check.pack(side="left", padx=(12, 0))
+        self.play_zh_check = ttk.Checkbutton(
+            self.buttons_row, text="播报中文", variable=self._play_zh_var, command=self._on_playback_toggle
+        )
+        self.play_zh_check.pack(side="left", padx=(12, 0))
+        self.play_ja_check = ttk.Checkbutton(
+            self.buttons_row, text="播报日语", variable=self._play_ja_var, command=self._on_playback_toggle
+        )
+        self.play_ja_check.pack(side="left", padx=(8, 0))
         ttk.Label(self.buttons_row, text="播报音色:", font=_FONT).pack(side="left", padx=(12, 4))
         self.voice_combo = ttk.Combobox(
             self.buttons_row,
@@ -570,7 +578,7 @@ class MainWindow:
             self.ja_label.configure(text="日语输入设备（对方声音/视频音频）:")
         else:
             self.zh_label.configure(text="中文说话人麦克风:")
-            self.ja_label.configure(text="日语说话人麦克风:")
+            self.ja_label.configure(text="日语输入设备（说话人/网页视频）:")
         self._apply_controls(running=self._interp is not None)
         active = self._active_directions()
         for direction in list(self._last_cues):
@@ -643,8 +651,13 @@ class MainWindow:
             rb.configure(state="normal" if idle else "disabled")
         for widget in (self.refresh_btn, self.save_btn, self.open_btn):
             widget.configure(state="normal" if idle else "disabled")
-        for check in (self.tts_check, self.play_check):
-            check.configure(state="normal" if idle else "disabled")
+        # 三个语音复选框运行中也可随时切换（实时生效），只在启动/停止过程中禁用
+        editable = not self._busy
+        self.tts_check.configure(state="normal" if editable else "disabled")
+        # “播报中文”只对“日→中”方向有意义，“播报日语”只对“中→日”方向有意义；TTS 关掉时都禁用
+        tts_on = editable and self._tts_var.get()
+        self.play_zh_check.configure(state="normal" if tts_on and DIR_JA in dirs else "disabled")
+        self.play_ja_check.configure(state="normal" if tts_on and DIR_ZH in dirs else "disabled")
         # “录音并保存”只决定下一次点“开始”时是否建会话目录，随时都可以勾选/取消
         self.record_check.configure(state="normal")
         self.voice_combo.configure(
@@ -660,6 +673,29 @@ class MainWindow:
         self.voice_combo.configure(
             state="readonly" if self._tts_var.get() and self._interp is None else "disabled"
         )
+        if self._interp is not None:
+            enabled = bool(self._tts_var.get())
+            try:
+                self._interp.set_tts_enabled(enabled)
+            except Exception as exc:
+                logger.exception("切换 TTS 失败")
+                self._tts_var.set(not enabled)
+                messagebox.showerror("切换语音失败", str(exc))
+            else:
+                self.append_log(f"语音播报已{'开启' if enabled else '关闭'}", "info")
+        self._apply_controls(running=self._interp is not None)
+
+    def _on_playback_toggle(self) -> None:
+        if self._interp is not None:
+            self._interp.set_direction_playback(
+                zh=bool(self._play_zh_var.get()), ja=bool(self._play_ja_var.get())
+            )
+            self.append_log(
+                f"播报已切换：中文 {'开' if self._play_zh_var.get() else '关'}，"
+                f"日语 {'开' if self._play_ja_var.get() else '关'}",
+                "info",
+            )
+        self._apply_controls(running=self._interp is not None)
 
     # ------------------------------------------------------------------ 性能档位
     def _selected_profile(self) -> str:
@@ -991,7 +1027,14 @@ class MainWindow:
                 {"direction": mode, "profile": profile, "mt_model": model_override},
             )
             save_config_settings(
-                self.cfg_path, "tts", {"zh_gender": gender, "ja_gender": gender}
+                self.cfg_path,
+                "tts",
+                {
+                    "zh_gender": gender,
+                    "ja_gender": gender,
+                    "play_zh": bool(self._play_zh_var.get()),
+                    "play_ja": bool(self._play_ja_var.get()),
+                },
             )
         except Exception as exc:
             messagebox.showerror("保存失败", str(exc))
@@ -1001,11 +1044,15 @@ class MainWindow:
         self.cfg.mt_model = model_override
         self.cfg.tts.zh_gender = gender
         self.cfg.tts.ja_gender = gender
+        self.cfg.tts.play_zh = bool(self._play_zh_var.get())
+        self.cfg.tts.play_ja = bool(self._play_ja_var.get())
         apply_profile(self.cfg, profile)
         model_text = model_override or f"{PROFILES[profile].ollama_model}（跟随档位）"
         self.append_log(
             f"已保存（方向: {_MODE_LABELS.get(mode, mode)}，性能档位: {PROFILES[profile].label}，"
-            f"翻译模型: {model_text}，设备设置，播报音色: {_GENDER_LABELS.get(gender, gender)}）"
+            f"翻译模型: {model_text}，设备设置，播报音色: {_GENDER_LABELS.get(gender, gender)}，"
+            f"播报中文: {'开' if self._play_zh_var.get() else '关'}，"
+            f"播报日语: {'开' if self._play_ja_var.get() else '关'}）"
             f"到 {self.cfg_path.name}",
             "info",
         )
@@ -1027,11 +1074,20 @@ class MainWindow:
         gender = self._selected_gender()
         cfg.tts.zh_gender = gender
         cfg.tts.ja_gender = gender
+        cfg.tts.play_zh = bool(self._play_zh_var.get())
+        cfg.tts.play_ja = bool(self._play_ja_var.get())
         if not self._tts_var.get():
-            cfg.tts.engine = "none"
+            # 保留 engine（kokoro）以便运行中勾回“合成语音”时就地加载；这里只是不启动播报
             cfg.tts.playback = False
-        elif not self._play_var.get():
-            cfg.tts.playback = False
+        else:
+            # 总播放开关：当前方向里两个播报开关都关时，连 TTS/播放器都不用启动
+            active = active_directions(cfg.direction)
+            play_zh = cfg.tts.play_zh if DIR_JA in active else False
+            play_ja = cfg.tts.play_ja if DIR_ZH in active else False
+            cfg.tts.play_zh = play_zh
+            cfg.tts.play_ja = play_ja
+            # 运行中可能重新勾上“播报中文/日语”：只要“合成语音”开着就先加载好 TTS 和播放器
+            cfg.tts.playback = True
 
         # 当前选择的 Ollama 翻译模型还没装：先问一下，同意后由后台线程自动下载
         auto_pull = False

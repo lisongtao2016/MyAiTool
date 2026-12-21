@@ -121,6 +121,10 @@ class TTSConfig:
     speed: float = 1.0
     num_threads: int = 2
     playback: bool = True
+    # 分方向播报开关（按译文语言）：play_zh 控制“日→中”的中文播报；play_ja 控制“中→日”的日语播报。
+    # false = 该方向只显示字幕，不合成也不播报译文（例如：我说中文播日语，对方日语只译成中文字幕、不播中文）
+    play_zh: bool = True
+    play_ja: bool = True
 
 
 # 翻译方向模式：
@@ -322,8 +326,8 @@ def _toml_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def save_config_settings(path: str | Path, section: str, settings: dict[str, str]) -> None:
-    """只改写 config.toml 指定段中的指定键，其余内容与注释保持不变。"""
+def save_config_settings(path: str | Path, section: str, settings: dict[str, str | bool]) -> None:
+    """只改写 config.toml 指定段中的指定键，其余内容与注释保持不变（bool 写成 true/false）。"""
     p = Path(path)
     lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
 
@@ -340,7 +344,10 @@ def save_config_settings(path: str | Path, section: str, settings: dict[str, str
     )
 
     for key, value in settings.items():
-        new_line = f"{key} = {_toml_quote(value)}"
+        if isinstance(value, bool):
+            new_line = f"{key} = {'true' if value else 'false'}"
+        else:
+            new_line = f"{key} = {_toml_quote(str(value))}"
         key_re = re.compile(rf"^\s*{re.escape(key)}\s*=")
         for i in range(start + 1, end):
             if key_re.match(lines[i]):
@@ -353,11 +360,11 @@ def save_config_settings(path: str | Path, section: str, settings: dict[str, str
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def save_audio_settings(path: str | Path, settings: dict[str, str]) -> None:
+def save_audio_settings(path: str | Path, settings: dict[str, str | bool]) -> None:
     """改写 config.toml 的 [audio] 段中的指定键。"""
     save_config_settings(path, "audio", settings)
 
 
-def save_general_settings(path: str | Path, settings: dict[str, str]) -> None:
+def save_general_settings(path: str | Path, settings: dict[str, str | bool]) -> None:
     """改写 config.toml 的 [general] 段中的指定键（如 direction）。"""
     save_config_settings(path, "general", settings)

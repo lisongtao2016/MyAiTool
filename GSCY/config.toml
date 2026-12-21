@@ -23,12 +23,17 @@ profile = "high"
 mt_model = ""
 
 [audio]
-# zh2ja 模式：中文麦克风；ja2zh 模式：日语输入设备（麦克风/立体声混音）
+# zh2ja 模式：中文麦克风；ja2zh 模式：日语输入设备（麦克风 / 系统声音回环 / 立体声混音）
 # 设备名称子串；留空表示系统默认输入设备
 zh_input = ""
-# ja2zh 模式下的日语输入设备；both 模式下是日语说话人的输入设备
+# ja2zh 模式下的日语输入设备；both 模式下是日语方的输入设备
+# 要听“电脑正在播放的日语视频/会议声”，填输入设备列表里带 [系统声音回环] 的项，例如
+#   ja_input = "ASUS MG278 (2- NVIDIA High Definition Audio)@Windows WASAPI 回环"
+# （用 `python -m gscy devices` 查看可选设备；界面“日语输入设备”下拉框里也能直接选）
 ja_input = ""
-# 播报输出设备名称子串；留空表示系统默认输出设备
+# 播报输出设备名称子串；留空表示系统默认输出设备（优先 WASAPI 默认输出）
+# 回环输入与播报输出是同一播放端点时，程序会自动把播报声从回环采集里抵消掉（防止自激循环）；
+# 留空或选 WASAPI 设备抵消最干净，选 MME/DirectSound 会退化为播报期间屏蔽回环输入
 output = ""
 
 [vad]
@@ -111,3 +116,7 @@ ja_num_steps = 8
 speed = 1.0
 num_threads = 2
 playback = true
+# 分方向播报开关（按译文语言）：play_zh 控制“日→中”的中文播报；play_ja 控制“中→日”的日语播报
+# false = 该方向只显示字幕、不合成也不播报译文（例如：我说中文播日语，对方日语只译成中文字幕、不播中文）
+play_zh = true
+play_ja = true

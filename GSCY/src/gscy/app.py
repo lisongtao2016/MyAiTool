@@ -41,7 +41,11 @@ def cmd_devices(_: argparse.Namespace) -> int:
     print("输出设备（可填到 audio.output）:")
     for d in list_output_devices():
         print("  ", d.label)
-    print("\n提示：系统声音采集可在 Windows 声音设置中启用“立体声混音”后选择对应输入设备。")
+    print(
+        "\n提示：要采集“电脑正在播放的声音”（网页视频等），选输入设备里带“[系统声音回环]”的项\n"
+        "      （WASAPI loopback，需要可选依赖 pyaudiowpatch）；也可在 Windows 声音设置中启用\n"
+        "      “立体声混音”后选择对应输入设备。"
+    )
     return 0
 
 

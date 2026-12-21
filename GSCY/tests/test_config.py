@@ -97,6 +97,28 @@ class ConfigTest(unittest.TestCase):
             save_audio_settings(new_path, {"zh_input": "#3"})
             self.assertEqual(load_config(new_path).audio.zh_input, "#3")
 
+    def test_tts_play_flags_default_and_bool_save(self) -> None:
+        cfg = AppConfig()
+        self.assertTrue(cfg.tts.play_zh)
+        self.assertTrue(cfg.tts.play_ja)
+        repo = load_config()
+        self.assertTrue(repo.tts.play_zh)
+        self.assertTrue(repo.tts.play_ja)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                '[tts]\nengine = "kokoro"\nplay_zh = true\nplay_ja = true\n',
+                encoding="utf-8",
+            )
+            save_config_settings(path, "tts", {"play_zh": False, "zh_gender": "male"})
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("play_zh = false", text)
+            self.assertNotIn('play_zh = "false"', text)
+            cfg = load_config(path)
+            self.assertFalse(cfg.tts.play_zh)
+            self.assertTrue(cfg.tts.play_ja)
+            self.assertEqual(cfg.tts.zh_gender, "male")
+
     def test_direction_mode(self) -> None:
         self.assertEqual(AppConfig().direction, "zh2ja")
         self.assertEqual(load_config().direction, "zh2ja")
