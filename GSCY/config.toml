@@ -19,7 +19,7 @@ direction = "zh2ja"
 # 中/低配的 Ollama 模型未安装时：界面点“开始”会询问是否自动下载，或执行
 #   pwsh -File scripts\pull_models.ps1           # 按本档位下载
 #   pwsh -File scripts\pull_models.ps1 -Profile low
-profile = "high"
+profile = "low"
 # 翻译模型（界面“翻译模型”下拉框可随时切换，点“保存为默认”写回这里）：
 #   留空 = 跟随上面的性能档位预设；填模型名（如 "demonbyron/HY-MT1.5-1.8B"）= 固定用这个模型
 mt_model = ""

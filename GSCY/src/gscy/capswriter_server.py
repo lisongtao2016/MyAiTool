@@ -54,6 +54,62 @@ def ensure_server_model(server_dir: Path, model_type: str = "sensevoice") -> boo
     return True
 
 
+_UTF8_STDIO_PATCH_MARK = "# GSCY 补丁（utf8_stdio）"
+
+# 插到 vendor/CapsWriter-Offline/core/__init__.py 的 colorama.init() 之前：
+# 服务端 exe 由本程序以“标准输出重定向到日志文件”的方式拉起，Windows 会按系统 ANSI 代码页
+# （如日文环境的 cp932）编码，rich 打印中文（如“项目地址”）时抛 UnicodeEncodeError，
+# 进程立即退出（退出码 1）。这里把被重定向的非终端 stdout/stderr 切成 UTF-8。
+_UTF8_STDIO_PATCH = f"""\
+{_UTF8_STDIO_PATCH_MARK}：标准输出被重定向到文件/管道时，Windows 会按系统 ANSI 代码页
+# （如日文环境的 cp932）编码，服务端打印中文（如“项目地址”）会抛 UnicodeEncodeError，
+# 表现为 start_server.exe 启动后立即退出（退出码 1）。
+# 这里在 colorama.init() 接管标准输出前，把非终端（被重定向）的 stdout/stderr 切到 UTF-8；
+# 连着真实控制台窗口时保持原样，不影响控制台显示。
+def _ensure_utf8_stdio() -> None:
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            if not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
+_ensure_utf8_stdio()
+
+"""
+
+_COLORAMA_ANCHOR_RE = re.compile(r"^[ \t]*(?:import colorama|colorama\.init\(\))[ \t]*$", re.MULTILINE)
+
+
+def ensure_server_utf8_stdio(server_dir: Path) -> bool:
+    """给 CapsWriter 的 core/__init__.py 打上 UTF-8 标准输出补丁；返回是否发生了修改。
+
+    发行版自带的 core/__init__.py 没有这个补丁，本程序启动服务端前自动补上（幂等）；
+    重新下载发行版后也会再次自动补，不影响控制台窗口里手动运行 start_server.exe。
+    """
+    init_file = server_dir / "core" / "__init__.py"
+    if not init_file.exists():
+        return False
+    text = init_file.read_text(encoding="utf-8")
+    if _UTF8_STDIO_PATCH_MARK in text:
+        return False
+    match = _COLORAMA_ANCHOR_RE.search(text)
+    if match is None:
+        new_text = f"{text.rstrip()}\n\n{_UTF8_STDIO_PATCH}"
+    else:
+        new_text = f"{text[: match.start()]}{_UTF8_STDIO_PATCH}{text[match.start():]}"
+    if new_text == text:
+        return False
+    init_file.write_text(new_text, encoding="utf-8")
+    logger.info("已给 CapsWriter 服务端补上 UTF-8 标准输出补丁: %s", init_file)
+    return True
+
+
 def find_server_entry(server_dir: Path) -> Path | None:
     """定位 CapsWriter 服务端启动入口（优先 exe，其次 py 源码）。"""
     if not server_dir.is_dir():
@@ -222,6 +278,7 @@ class CapsWriterServerLauncher:
             )
 
         ensure_server_model(entry.parent, self.cfg.model_type)
+        ensure_server_utf8_stdio(entry.parent)
         logger.info("启动 CapsWriter 服务端（引擎 %s）", self.cfg.model_type)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         out_log = open(self.log_dir / "capswriter-server.log", "ab", buffering=0)

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     运行 GSCY 同声传译：pwsh -File scripts\run.ps1 [--no-tts] [--no-playback] [-v]
 #>

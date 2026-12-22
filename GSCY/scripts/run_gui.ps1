@@ -1,4 +1,4 @@
-# 打开图形界面（选择麦克风 / 音源 / 播报设备后点“开始”）
+﻿# 打开图形界面（选择麦克风 / 音源 / 播报设备后点“开始”）
 param(
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$Extra

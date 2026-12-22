@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     把项目目录里打包好的 ollama-models\ 装入本机 Ollama（离线，无需联网）。
     目标目录默认取环境变量 OLLAMA_MODELS，没有则用 %USERPROFILE%\.ollama\models。

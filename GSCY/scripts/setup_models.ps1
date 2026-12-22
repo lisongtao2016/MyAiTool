@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     整理 download_models.ps1 解压出来的目录：
       vendor/.caps-zip          -> vendor/CapsWriter-Offline
@@ -108,6 +108,28 @@ if (Test-Path -LiteralPath $cfgFile) {
     }
 } else {
     Write-Host "[警告] 未找到 $cfgFile" -ForegroundColor Yellow
+}
+
+# ---- 给 CapsWriter 的 core/__init__.py 打 UTF-8 标准输出补丁 ----
+# 服务端输出被重定向（GSCY 拉到 logs\capswriter-server.log，或 start_capswriter.ps1）时，Windows 按系统
+# ANSI 代码页（如日文环境 cp932）编码，打印中文会抛 UnicodeEncodeError 并立即退出（退出码 1）。
+# GSCY 启动服务端前也会自动补同一份（幂等），这里提前补好，单独用 start_capswriter.ps1 也不出错。
+$coreInit = Join-Path $ServerDir 'core\__init__.py'
+$py = Join-Path $Root '.venv\Scripts\python.exe'
+if ((Test-Path -LiteralPath $coreInit) -and (Test-Path -LiteralPath $py)) {
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $env:PYTHONPATH = Join-Path $Root 'src'
+        $patched = & $py -c "import sys; from pathlib import Path; from gscy.capswriter_server import ensure_server_utf8_stdio; print('1' if ensure_server_utf8_stdio(Path(sys.argv[1])) else '0')" $ServerDir 2>$null
+        if ($LASTEXITCODE -eq 0 -and $patched -eq '1') {
+            Write-Host '[整理] core/__init__.py: UTF-8 标准输出补丁' -ForegroundColor Cyan
+        }
+    } catch {
+        Write-Host '[警告] core/__init__.py 的 UTF-8 补丁未写入（GSCY 启动服务端时会再补）' -ForegroundColor Yellow
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
 }
 
 # ---- 清理误下载的粤语版 SenseVoice（2025-09-09） ----

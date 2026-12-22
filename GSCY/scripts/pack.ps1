@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     把 GSCY 连全部模型整理成一份可整体拷走的目录：
       - 不带 -Dest：把所选档位的 Ollama 翻译模型收集到项目里的 ollama-models\（之后整个 GSCY 文件夹就是完整包）

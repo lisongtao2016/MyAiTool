@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     创建 .venv 并安装 GSCY 的 Python 依赖。
 .EXAMPLE

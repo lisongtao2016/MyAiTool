@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     单独启动 CapsWriter-Offline 服务端（GSCY 运行时也会自动启动它）。
 .EXAMPLE

@@ -10,6 +10,7 @@ from unittest import mock
 from gscy.capswriter_server import (
     CapsWriterServerLauncher,
     ensure_server_model,
+    ensure_server_utf8_stdio,
     parse_listening_pid,
     parse_tasklist_image,
     read_server_model,
@@ -22,6 +23,15 @@ class ServerConfig:
     port = '6016'
     model_type = 'sensevoice'
     format_num = True
+"""
+
+CORE_INIT_SAMPLE = """\
+# coding: utf-8
+
+from .logger import get_logger, setup_logger
+
+import colorama
+colorama.init()
 """
 
 NETSTAT_SAMPLE = """\
@@ -64,6 +74,49 @@ class ServerModelTest(unittest.TestCase):
             (server_dir / "config_server.py").write_text("port = '6016'\n", encoding="utf-8")
             self.assertIsNone(read_server_model(server_dir))
             self.assertFalse(ensure_server_model(server_dir, "sensevoice"))
+
+
+class Utf8StdioPatchTest(unittest.TestCase):
+    """标准输出被重定向时，非中文代码页（如日文 cp932）下服务端打印中文会立即退出，需打 UTF-8 补丁。"""
+
+    def _make_server_dir(self, tmp: str, content: str | None) -> Path:
+        core_dir = Path(tmp) / "core"
+        core_dir.mkdir()
+        if content is not None:
+            (core_dir / "__init__.py").write_text(content, encoding="utf-8")
+        return Path(tmp)
+
+    def test_patch_inserted_before_colorama_init(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            server_dir = self._make_server_dir(tmp, CORE_INIT_SAMPLE)
+            self.assertTrue(ensure_server_utf8_stdio(server_dir))
+
+            text = (server_dir / "core" / "__init__.py").read_text(encoding="utf-8")
+            self.assertIn("_ensure_utf8_stdio()", text)
+            self.assertIn('reconfigure(encoding="utf-8", errors="replace")', text)
+            # 必须在 import colorama / colorama.init() 之前（colorama.init() 会接管 sys.stdout，之后没有 reconfigure）
+            self.assertLess(text.index("def _ensure_utf8_stdio"), text.index("import colorama"))
+            self.assertTrue(text.rstrip().endswith("import colorama\ncolorama.init()"))
+            # 原内容保持不变
+            self.assertTrue(text.startswith("# coding: utf-8"))
+            self.assertIn("from .logger import get_logger, setup_logger", text)
+            # 幂等：重复调用不再写文件
+            self.assertFalse(ensure_server_utf8_stdio(server_dir))
+
+    def test_missing_file_or_unknown_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            server_dir = self._make_server_dir(tmp, None)
+            self.assertFalse(ensure_server_utf8_stdio(server_dir))
+            self.assertFalse((server_dir / "core" / "__init__.py").exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 上游若改了写法（没有 import colorama / colorama.init()），补丁追加到文件末尾
+            server_dir = self._make_server_dir(tmp, "# coding: utf-8\n\nprint('hello')\n")
+            self.assertTrue(ensure_server_utf8_stdio(server_dir))
+            text = (server_dir / "core" / "__init__.py").read_text(encoding="utf-8")
+            self.assertIn("print('hello')", text)
+            self.assertIn("_ensure_utf8_stdio()", text)
+            self.assertFalse(ensure_server_utf8_stdio(server_dir))
 
 
 class ProcessDetectTest(unittest.TestCase):

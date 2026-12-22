@@ -221,7 +221,7 @@ $env:PYTHONPATH='src'; .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 覆盖：配置加载/校验（含 `capswriter.model_type` 校验、`general.profile` 三档预设与覆盖规则/非法档位、`tts.zh_gender` / `ja_gender` 校验）、CapsWriter 协议编解码与繁体→简体转换、
-假 WebSocket 服务端的客户端交互（final/partial/超时/拒连）、`config_server.py` 里 `model_type` 的读取与切换、`netstat`/`tasklist` 输出解析与切档位时自动重启旧引擎服务端、
+假 WebSocket 服务端的客户端交互（final/partial/超时/拒连）、`config_server.py` 里 `model_type` 的读取与切换、`core/__init__.py` 的 UTF-8 标准输出补丁（重定向到日志时中文不再编码报错）、`netstat`/`tasklist` 输出解析与切档位时自动重启旧引擎服务端、
 Ollama 模型检测与 `/api/pull` 流式下载（假 HTTP 客户端）、
 重采样与设备匹配、管线事件流（全链路/空识别/翻译失败/TTS 关闭/边说边出字草稿与清空/草稿关闭/采集线程写录音 WAV）、
 会话录制与保存（`SessionRecorder` 单路 `audio.wav` / 双路 `audio_zh.wav`+`audio_ja.wav` 的 PCM16 WAV 校验、`session.json` 存取、`transcript.txt` 文本、历史会话列表排序与损坏跳过、`ReplayPlayer` 读取 WAV、字幕 `direction` 与 `t0` 对齐、`cues_at` 回放定位）、TTS 音色性别→音色 ID 映射、
