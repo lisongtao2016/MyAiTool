@@ -6,7 +6,7 @@ sample_rate = 16000
 log_dir = "logs"
 # 翻译方向：zh2ja = 我说中文->播放日语；ja2zh = 输入日语->播放中文；both = 双向同时
 # （界面上的单选按钮会覆盖此项，点“保存为默认”可写回这里）
-direction = "zh2ja"
+direction = "both"
 # 性能档位：high = 高配 / mid = 中配 / low = 低配
 # （界面“性能档位”下拉框可切换，点“保存为默认”写回这里；命令行可用 --profile low）
 # 档位只覆盖下面 3 项，其余配置仍以本文件为准：
@@ -19,7 +19,7 @@ direction = "zh2ja"
 # 中/低配的 Ollama 模型未安装时：界面点“开始”会询问是否自动下载，或执行
 #   pwsh -File scripts\pull_models.ps1           # 按本档位下载
 #   pwsh -File scripts\pull_models.ps1 -Profile low
-profile = "low"
+profile = "high"
 # 翻译模型（界面“翻译模型”下拉框可随时切换，点“保存为默认”写回这里）：
 #   留空 = 跟随上面的性能档位预设；填模型名（如 "demonbyron/HY-MT1.5-1.8B"）= 固定用这个模型
 mt_model = ""
@@ -32,7 +32,7 @@ zh_input = ""
 # 要听“电脑正在播放的日语视频/会议声”，填输入设备列表里带 [系统声音回环] 的项，例如
 #   ja_input = "ASUS MG278 (2- NVIDIA High Definition Audio)@Windows WASAPI 回环"
 # （用 `python -m gscy devices` 查看可选设备；界面“日语输入设备”下拉框里也能直接选）
-ja_input = ""
+ja_input = "ASUS MG278 (2- NVIDIA High Definition Audio)@Windows WASAPI 回环"
 # 播报输出设备名称子串；留空表示系统默认输出设备（优先 WASAPI 默认输出）
 # 回环输入与播报输出是同一播放端点时，程序会自动把播报声从回环采集里抵消掉（防止自激循环）；
 # 留空或选 WASAPI 设备抵消最干净，选 MME/DirectSound 会退化为播报期间屏蔽回环输入
@@ -41,9 +41,9 @@ output = ""
 [vad]
 model = "models/vad/silero_vad.onnx"
 threshold = 0.5
-min_silence_duration = 0.55
+min_silence_duration = 0.35
 min_speech_duration = 0.25
-max_speech_duration = 12.0
+max_speech_duration = 5.0
 window_size = 512
 num_threads = 1
 
